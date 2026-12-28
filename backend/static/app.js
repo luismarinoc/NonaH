@@ -112,6 +112,7 @@ function setupScreen() {
       <label>Contraseña temporal<input name="password" type="password" minlength="12" required></label>
       <button class="primary" type="submit">Crear garzón</button>
     </form>
+    <div id="priced"></div>
     <button id="branch-day" type="button" hidden>Ver el día</button>
     <div id="day-box"></div>
     <p id="setup-note"></p>
@@ -121,6 +122,42 @@ function setupScreen() {
     document.querySelector("#product").hidden = false;
     document.querySelector("#waiter").hidden = false;
     document.querySelector("#branch-day").hidden = false;
+    loadProducts().catch(showError);
+  }
+  async function loadProducts() {
+    const products = await api("GET", "/api/v1/branches/" + state.branchId + "/products");
+    const list = document.querySelector("#priced");
+    list.replaceChildren();
+    for (const item of products) {
+      const row = document.createElement("p");
+      row.className = "row";
+      const label = document.createElement("span");
+      label.textContent = item.name + " · " + money(item.amount);
+      const price = document.createElement("input");
+      price.inputMode = "numeric";
+      price.value = String(item.amount);
+      const save = document.createElement("button");
+      save.type = "button";
+      save.textContent = "Precio";
+      save.onclick = async () => {
+        await api("POST", "/api/v1/branches/" + state.branchId + "/prices", {
+          product_id: item.id,
+          amount: Number(price.value),
+        });
+        note.textContent = "Precio actualizado.";
+        await loadProducts();
+      };
+      const hide = document.createElement("button");
+      hide.type = "button";
+      hide.textContent = "Ocultar";
+      hide.onclick = async () => {
+        await api("POST", "/api/v1/products/" + item.id + "/disable", {});
+        note.textContent = "Producto oculto.";
+        await loadProducts();
+      };
+      row.append(label, price, save, hide);
+      list.append(row);
+    }
   }
   async function loadExisting() {
     const companies = await api("GET", "/api/v1/companies");
@@ -195,6 +232,7 @@ function setupScreen() {
       });
       note.textContent = "Producto agregado.";
       event.target.reset();
+      await loadProducts();
     } catch (error) {
       showError(error);
     }

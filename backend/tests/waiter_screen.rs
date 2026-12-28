@@ -319,6 +319,157 @@ async fn admin_sees_an_existing_local_and_a_waiter_cannot_read_its_day() {
 }
 
 #[tokio::test]
+async fn admin_can_change_a_price_and_hide_a_product_a_waiter_cannot() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (status, _, cookie) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "admin", "password": "temporary-pass-12"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let admin = cookie.unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/auth/change-password",
+        Some(&admin),
+        Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"})),
+    )
+    .await;
+    let (_, company, _) = call(
+        &app,
+        "POST",
+        "/api/v1/companies",
+        Some(&admin),
+        Some(json!({"code": "Nona", "name": "Nona"})),
+    )
+    .await;
+    let company_id = company["id"].as_str().unwrap();
+    let (_, branch, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/companies/{company_id}/branches"),
+        Some(&admin),
+        Some(json!({"code": "Sala", "name": "Sala", "timezone": "America/Santiago"})),
+    )
+    .await;
+    let branch_id = branch["id"].as_str().unwrap();
+    let (_, product, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/companies/{company_id}/products"),
+        Some(&admin),
+        Some(json!({"name": "Completo"})),
+    )
+    .await;
+    let product_id = product["id"].as_str().unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        &format!("/api/v1/branches/{branch_id}/prices"),
+        Some(&admin),
+        Some(json!({"product_id": product_id, "amount": 2500})),
+    )
+    .await;
+    let (priced, products, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/branches/{branch_id}/products"),
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(priced, StatusCode::OK);
+    assert_eq!(products[0]["amount"], 2500);
+    let (changed, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/branches/{branch_id}/prices"),
+        Some(&admin),
+        Some(json!({"product_id": product_id, "amount": 2800})),
+    )
+    .await;
+    assert_eq!(changed, StatusCode::CREATED);
+    let (_, user, _) = call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(&admin),
+        Some(json!({"username": "mesa", "temporary_password": "temporary-pass-12"})),
+    )
+    .await;
+    let user_id = user["id"].as_str().unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/memberships",
+        Some(&admin),
+        Some(json!({"user_id": user_id, "company_id": company_id, "role": "member"})),
+    )
+    .await;
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/assignments",
+        Some(&admin),
+        Some(json!({"user_id": user_id, "branch_id": branch_id, "role": "waiter"})),
+    )
+    .await;
+    let (_, _, waiter_cookie) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "mesa", "password": "temporary-pass-12"})),
+    )
+    .await;
+    let waiter = waiter_cookie.unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/auth/change-password",
+        Some(&waiter),
+        Some(json!({"current_password": "temporary-pass-12", "new_password": "changed-password-12"})),
+    )
+    .await;
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/me/active-branch",
+        Some(&waiter),
+        Some(json!({"branch_id": branch_id})),
+    )
+    .await;
+    let (denied, denied_body, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/products/{product_id}/disable"),
+        Some(&waiter),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(denied, StatusCode::FORBIDDEN);
+    assert_eq!(denied_body["error"]["code"], "FORBIDDEN");
+    let (_, catalog, _) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    assert_eq!(catalog[0]["amount"], 2800);
+    let (hidden, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/products/{product_id}/disable"),
+        Some(&admin),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(hidden, StatusCode::OK);
+    let (_, after, _) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    assert_eq!(after.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
 async fn waiter_screen_is_served_and_has_no_card_field() {
     let _guard = lock().lock().await;
     let app = app().await;

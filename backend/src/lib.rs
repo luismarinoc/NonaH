@@ -90,6 +90,8 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/companies/{id}", get(get_company))
         .route("/api/v1/companies/{id}/branches", post(create_branch).get(list_branches))
         .route("/api/v1/branches/{id}/day", get(branch_day))
+        .route("/api/v1/branches/{id}/products", get(branch_products))
+        .route("/api/v1/products/{id}/disable", post(disable_product))
         .route("/api/v1/users", post(create_user).get(find_user))
         .route("/api/v1/memberships", post(create_membership))
         .route("/api/v1/memberships/revoke", post(revoke_membership))
@@ -1073,6 +1075,68 @@ async fn create_product(
         return error_response(StatusCode::CONFLICT, "CONFLICT", "Product was not created");
     }
     created(json!({ "id": id, "name": name }))
+}
+
+async fn branch_products(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(branch_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    let branch = sqlx::query_as::<_, (Uuid,)>("SELECT company_id FROM branches WHERE id = $1 AND status = 'active'")
+        .bind(branch_id)
+        .fetch_optional(&state.pool)
+        .await;
+    let Ok(Some((company_id,))) = branch else {
+        return not_found();
+    };
+    let rows = sqlx::query_as::<_, CatalogItem>(
+        "SELECT p.id, p.name, COALESCE(bp.amount, 0) AS amount
+         FROM products p
+         LEFT JOIN branch_prices bp ON bp.product_id = p.id AND bp.branch_id = $2
+         WHERE p.company_id = $1 AND p.status = 'active'
+         ORDER BY p.name",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    Json(json!(rows.iter().map(|item| json!({
+        "id": item.id,
+        "name": item.name,
+        "amount": item.amount
+    })).collect::<Vec<_>>()))
+    .into_response()
+}
+
+async fn disable_product(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(product_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    let updated = sqlx::query("UPDATE products SET status = 'disabled' WHERE id = $1 AND status = 'active'")
+        .bind(product_id)
+        .execute(&state.pool)
+        .await;
+    match updated {
+        Ok(result) if result.rows_affected() == 1 => Json(json!({ "disabled": true })).into_response(),
+        Ok(_) => not_found(),
+        Err(_) => internal(),
+    }
 }
 
 #[derive(Deserialize)]
