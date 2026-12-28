@@ -93,6 +93,8 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/branches/{id}/products", get(branch_products))
         .route("/api/v1/products/{id}/disable", post(disable_product))
         .route("/api/v1/users", post(create_user).get(find_user))
+        .route("/api/v1/users/{id}/disable", post(disable_user))
+        .route("/api/v1/branches/{id}/staff", get(branch_staff))
         .route("/api/v1/memberships", post(create_membership))
         .route("/api/v1/memberships/revoke", post(revoke_membership))
         .route("/api/v1/branches/{id}/disable", post(disable_branch))
@@ -314,7 +316,7 @@ async fn create_company(
     .execute(&state.pool)
     .await;
     if inserted.is_err() {
-        return error_response(StatusCode::CONFLICT, "CONFLICT", "Company was not created");
+        return error_response(StatusCode::CONFLICT, "CONFLICT", "Esa empresa ya existe");
     }
     created(json!({ "id": id, "code": body.code.trim(), "name": body.name.trim() }))
 }
@@ -486,7 +488,7 @@ async fn create_branch(
     .execute(&state.pool)
     .await;
     if inserted.is_err() {
-        return error_response(StatusCode::CONFLICT, "CONFLICT", "Branch was not created");
+        return error_response(StatusCode::CONFLICT, "CONFLICT", "Esa sucursal ya existe");
     }
     created(json!({ "id": id, "code": body.code.trim() }))
 }
@@ -532,6 +534,66 @@ async fn create_user(
 #[derive(Deserialize)]
 struct UserLookup {
     username: String,
+}
+
+async fn disable_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin || actor.user_id == user_id {
+        return forbidden();
+    }
+    let updated = sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1 AND status = 'active' AND is_platform_admin = false")
+        .bind(user_id)
+        .execute(&state.pool)
+        .await;
+    let Ok(updated) = updated else {
+        return internal();
+    };
+    if updated.rows_affected() == 0 {
+        return not_found();
+    }
+    let _ = sqlx::query("UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(user_id)
+        .execute(&state.pool)
+        .await;
+    Json(json!({ "disabled": true })).into_response()
+}
+
+async fn branch_staff(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(branch_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    let rows = sqlx::query_as::<_, (Uuid, String, String)>(
+        "SELECT u.id, u.username, ub.role
+         FROM user_branches ub
+         JOIN users u ON u.id = ub.user_id
+         WHERE ub.branch_id = $1 AND ub.status = 'active' AND u.status = 'active'
+         ORDER BY u.username",
+    )
+    .bind(branch_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    Json(json!(rows.iter().map(|(id, username, role)| json!({
+        "id": id,
+        "username": username,
+        "role": role
+    })).collect::<Vec<_>>()))
+    .into_response()
 }
 
 async fn find_user(

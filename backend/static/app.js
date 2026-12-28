@@ -12,7 +12,14 @@ async function api(method, path, body) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error(data.error?.message || "No se pudo completar");
+    const raw = data.error?.message || "No se pudo completar";
+    const known = {
+      "Company was not created": "Esa empresa ya existe.",
+      "Branch was not created": "Esa sucursal ya existe.",
+      "Product was not created": "Ese producto ya existe.",
+      "Username is not available": "Ese usuario ya existe.",
+    };
+    const error = new Error(known[raw] || raw);
     error.code = data.error?.code;
     throw error;
   }
@@ -91,40 +98,128 @@ function passwordScreen() {
 }
 
 function setupScreen() {
-  const state = { companyId: null, branchId: null };
-  screen("Local", `
-    <div class="stack" id="existing"></div>
-    <form id="company" class="stack">
-      <label>Empresa<input name="name" required></label>
-      <button class="primary" type="submit">Crear empresa</button>
-    </form>
-    <form id="branch" class="stack" hidden>
-      <label>Sucursal<input name="name" required></label>
-      <button class="primary" type="submit">Crear sucursal</button>
-    </form>
-    <form id="product" class="stack" hidden>
-      <label>Producto<input name="name" required></label>
-      <label>Precio<input name="amount" inputmode="numeric" required></label>
-      <button class="primary" type="submit">Agregar a la carta</button>
-    </form>
-    <form id="waiter" class="stack" hidden>
-      <label>Rol<select name="role"><option value="waiter">Garzón</option><option value="kitchen">Cocina</option></select></label>
-      <label>Usuario<input name="username" autocomplete="off" required></label>
-      <label>Contraseña temporal<input name="password" type="password" minlength="12" required></label>
-      <button class="primary" type="submit">Crear garzón</button>
-    </form>
-    <div id="priced"></div>
-    <button id="branch-day" type="button" hidden>Ver el día</button>
-    <div id="day-box"></div>
-    <p id="setup-note"></p>
-    <p class="error"></p>`);
-  const note = document.querySelector("#setup-note");
-  function showBranchTools() {
-    document.querySelector("#product").hidden = false;
-    document.querySelector("#waiter").hidden = false;
-    document.querySelector("#branch-day").hidden = false;
-    loadProducts().catch(showError);
+  const state = { companyId: null, branchId: null, companyName: "", branchName: "" };
+  localsHome();
+
+  function back(label, action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "back";
+    button.textContent = label;
+    button.onclick = action;
+    return button;
   }
+
+  async function localsHome() {
+    screen("Locales", `<div class="stack" id="locals"></div><p class="error"></p>`);
+    const list = document.querySelector("#locals");
+    const companies = await api("GET", "/api/v1/companies");
+    for (const company of companies) {
+      const branches = await api("GET", "/api/v1/companies/" + company.id + "/branches");
+      if (branches.length === 0) {
+        const empty = document.createElement("button");
+        empty.textContent = company.name;
+        empty.onclick = () => newBranch(company);
+        list.append(empty);
+      }
+      for (const branch of branches) {
+        const button = document.createElement("button");
+        button.textContent = company.name + " \u00b7 " + branch.name;
+        button.onclick = () => localHome(company, branch);
+        list.append(button);
+      }
+    }
+    const create = document.createElement("button");
+    create.className = "primary";
+    create.textContent = "Nuevo local";
+    create.onclick = () => newCompany();
+    list.append(create);
+  }
+
+  function newCompany() {
+    screen("Nuevo local", `
+      <form id="company" class="stack">
+        <label>Empresa<input name="name" required></label>
+        <button class="primary" type="submit">Continuar</button>
+      </form>
+      <p class="error"></p>`);
+    document.querySelector("main").prepend(back("Volver", localsHome));
+    document.querySelector("#company").onsubmit = async (event) => {
+      event.preventDefault();
+      try {
+        const name = String(new FormData(event.target).get("name")).trim();
+        const company = await api("POST", "/api/v1/companies", { code: name, name });
+        newBranch({ id: company.id, name });
+      } catch (error) {
+        showError(error);
+      }
+    };
+  }
+
+  function newBranch(company) {
+    screen("Nueva sucursal", `
+      <form id="branch" class="stack">
+        <label>Sucursal<input name="name" required></label>
+        <button class="primary" type="submit">Crear sucursal</button>
+      </form>
+      <p class="error"></p>`);
+    document.querySelector("main").prepend(back("Volver", localsHome));
+    document.querySelector("#branch").onsubmit = async (event) => {
+      event.preventDefault();
+      try {
+        const name = String(new FormData(event.target).get("name")).trim();
+        const branch = await api("POST", `/api/v1/companies/${company.id}/branches`, {
+          code: name,
+          name,
+          timezone: "America/Santiago",
+        });
+        localHome(company, { id: branch.id, name });
+      } catch (error) {
+        showError(error);
+      }
+    };
+  }
+
+  function localHome(company, branch) {
+    state.companyId = company.id;
+    state.branchId = branch.id;
+    state.companyName = company.name;
+    state.branchName = branch.name;
+    screen(branch.name, `<p id="place"></p><nav id="local-nav"></nav><p class="error"></p>`);
+    document.querySelector("#place").textContent = company.name;
+    document.querySelector("main").prepend(back("Locales", localsHome));
+    const nav = document.querySelector("#local-nav");
+    for (const item of [
+      ["Carta", () => menuScreen()],
+      ["Personal", () => staffScreen()],
+      ["D\u00eda", () => dayScreen()],
+      ["Otra sucursal", () => newBranch(company)],
+    ]) {
+      const button = document.createElement("button");
+      button.textContent = item[0];
+      button.onclick = item[1];
+      nav.append(button);
+    }
+  }
+
+  async function menuScreen() {
+    screen("Carta", `<div id="priced"></div><form id="product" class="stack"><label>Producto<input name="name" required></label><label>Precio<input name="amount" inputmode="numeric" required></label><button class="primary" type="submit">Agregar</button></form><p class="error"></p>`);
+    document.querySelector("main").prepend(back(state.branchName, () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName })));
+    await loadProducts();
+    document.querySelector("#product").onsubmit = async (event) => {
+      event.preventDefault();
+      const form = new FormData(event.target);
+      try {
+        const product = await api("POST", `/api/v1/companies/${state.companyId}/products`, { name: form.get("name") });
+        await api("POST", `/api/v1/branches/${state.branchId}/prices`, { product_id: product.id, amount: Number(form.get("amount")) });
+        event.target.reset();
+        await loadProducts();
+      } catch (error) {
+        showError(error);
+      }
+    };
+  }
+
   async function loadProducts() {
     const products = await api("GET", "/api/v1/branches/" + state.branchId + "/products");
     const list = document.querySelector("#priced");
@@ -133,68 +228,66 @@ function setupScreen() {
       const row = document.createElement("p");
       row.className = "row";
       const label = document.createElement("span");
-      label.textContent = item.name + " · " + money(item.amount);
-      const price = document.createElement("input");
-      price.inputMode = "numeric";
-      price.value = String(item.amount);
-      const save = document.createElement("button");
-      save.type = "button";
-      save.textContent = "Precio";
-      save.onclick = async () => {
-        await api("POST", "/api/v1/branches/" + state.branchId + "/prices", {
-          product_id: item.id,
-          amount: Number(price.value),
-        });
-        note.textContent = "Precio actualizado.";
-        await loadProducts();
-      };
+      label.textContent = item.name + " \u00b7 " + money(item.amount);
       const hide = document.createElement("button");
       hide.type = "button";
       hide.textContent = "Ocultar";
       hide.onclick = async () => {
         await api("POST", "/api/v1/products/" + item.id + "/disable", {});
-        note.textContent = "Producto oculto.";
         await loadProducts();
       };
-      row.append(label, price, save, hide);
+      row.append(label, hide);
       list.append(row);
     }
   }
-  async function loadExisting() {
-    const companies = await api("GET", "/api/v1/companies");
-    const list = document.querySelector("#existing");
-    list.replaceChildren();
-    for (const company of companies) {
-      const add = document.createElement("button");
-      add.textContent = "Sucursal en " + company.name;
-      add.onclick = () => {
-        state.companyId = company.id;
-        state.branchId = null;
-        note.textContent = add.textContent;
-        document.querySelector("#branch").hidden = false;
-      };
-      list.append(add);
-      const branches = await api("GET", "/api/v1/companies/" + company.id + "/branches");
-      for (const branch of branches) {
-        const button = document.createElement("button");
-        button.textContent = company.name + " · " + branch.name;
-        button.onclick = () => {
-          state.companyId = company.id;
-          state.branchId = branch.id;
-          note.textContent = button.textContent;
-          document.querySelector("#branch").hidden = false;
-          showBranchTools();
-        };
-        list.append(button);
+
+  async function staffScreen() {
+    screen("Personal", `<div id="staff"></div><form id="waiter" class="stack"><label>Rol<select name="role"><option value="waiter">Garz\u00f3n</option><option value="kitchen">Cocina</option></select></label><label>Usuario<input name="username" autocomplete="off" required></label><label>Contrase\u00f1a temporal<input name="password" type="password" minlength="12" required></label><button class="primary" type="submit">Crear</button></form><p class="error"></p>`);
+    document.querySelector("main").prepend(back(state.branchName, () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName })));
+    await loadStaff();
+    document.querySelector("#waiter").onsubmit = async (event) => {
+      event.preventDefault();
+      const form = new FormData(event.target);
+      try {
+        const user = await api("POST", "/api/v1/users", { username: form.get("username"), temporary_password: form.get("password") });
+        await api("POST", "/api/v1/memberships", { user_id: user.id, company_id: state.companyId, role: "member" });
+        await api("POST", "/api/v1/assignments", { user_id: user.id, branch_id: state.branchId, role: form.get("role") });
+        event.target.reset();
+        await loadStaff();
+      } catch (error) {
+        showError(error);
       }
+    };
+  }
+
+  async function loadStaff() {
+    const staff = await api("GET", "/api/v1/branches/" + state.branchId + "/staff");
+    const list = document.querySelector("#staff");
+    list.replaceChildren();
+    for (const person of staff) {
+      const row = document.createElement("p");
+      row.className = "row";
+      const label = document.createElement("span");
+      label.textContent = person.username + " \u00b7 " + person.role;
+      const cut = document.createElement("button");
+      cut.type = "button";
+      cut.textContent = "Cortar acceso";
+      cut.onclick = async () => {
+        await api("POST", "/api/v1/users/" + person.id + "/disable", {});
+        await loadStaff();
+      };
+      row.append(label, cut);
+      list.append(row);
     }
   }
-  loadExisting().catch(showError);
-  document.querySelector("#branch-day").onclick = async () => {
+
+  async function dayScreen() {
+    screen("D\u00eda", `<div id="day-box"></div><p class="error"></p>`);
+    document.querySelector("main").prepend(back(state.branchName, () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName })));
     const report = await api("GET", "/api/v1/branches/" + state.branchId + "/day");
     const box = document.querySelector("#day-box");
-    box.replaceChildren();
     const summary = document.createElement("p");
+    summary.className = "total";
     summary.textContent = money(report.total);
     box.append(summary);
     for (const line of report.lines || []) {
@@ -202,76 +295,7 @@ function setupScreen() {
       row.textContent = line.quantity + " " + line.name;
       box.append(row);
     }
-  };
-  document.querySelector("#company").onsubmit = async (event) => {
-    event.preventDefault();
-    try {
-      const name = new FormData(event.target).get("name");
-      const company = await api("POST", "/api/v1/companies", { code: String(name).trim(), name });
-      state.companyId = company.id;
-      note.textContent = "Empresa lista.";
-      document.querySelector("#branch").hidden = false;
-    } catch (error) {
-      showError(error);
-    }
-  };
-  document.querySelector("#branch").onsubmit = async (event) => {
-    event.preventDefault();
-    try {
-      const name = new FormData(event.target).get("name");
-      const branch = await api("POST", `/api/v1/companies/${state.companyId}/branches`, {
-        code: String(name).trim(),
-        name,
-        timezone: "America/Santiago",
-      });
-      state.branchId = branch.id;
-      note.textContent = "Sucursal lista.";
-      showBranchTools();
-      await loadExisting();
-    } catch (error) {
-      showError(error);
-    }
-  };
-  document.querySelector("#product").onsubmit = async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.target);
-    try {
-      const product = await api("POST", `/api/v1/companies/${state.companyId}/products`, { name: form.get("name") });
-      await api("POST", `/api/v1/branches/${state.branchId}/prices`, {
-        product_id: product.id,
-        amount: Number(form.get("amount")),
-      });
-      note.textContent = "Producto agregado.";
-      event.target.reset();
-      await loadProducts();
-    } catch (error) {
-      showError(error);
-    }
-  };
-  document.querySelector("#waiter").onsubmit = async (event) => {
-    event.preventDefault();
-    const form = new FormData(event.target);
-    try {
-      const user = await api("POST", "/api/v1/users", {
-        username: form.get("username"),
-        temporary_password: form.get("password"),
-      });
-      await api("POST", "/api/v1/memberships", {
-        user_id: user.id,
-        company_id: state.companyId,
-        role: "member",
-      });
-      await api("POST", "/api/v1/assignments", {
-        user_id: user.id,
-        branch_id: state.branchId,
-        role: form.get("role"),
-      });
-      note.textContent = "Garzón creado. Ya puede entrar y cambiar la contraseña.";
-      event.target.reset();
-    } catch (error) {
-      showError(error);
-    }
-  };
+  }
 }
 
 async function branchScreen() {

@@ -25,9 +25,13 @@ h1 {
   margin: 0 0 1rem;
 }
 
-label, p { display: block; margin: 0 0 0.75rem; }
+label, p { display: block; margin: 0; }
 
-input {
+label { display: grid; gap: 0.4rem; }
+
+nav, .stack { display: grid; gap: 0.75rem; }
+
+input, select {
   width: 100%;
   min-height: 3.25rem;
   border: 1px solid #57534e;
@@ -50,6 +54,7 @@ button {
 
 button.primary { background: #e8a54b; color: #1c1917; font-weight: 700; }
 button.danger { background: #7f1d1d; }
+button.back { min-height: 2.75rem; background: transparent; border: 1px solid #57534e; }
 
 .stack { display: grid; gap: 0.75rem; }
 .products { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
