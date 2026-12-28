@@ -36,6 +36,7 @@ async function start() {
   try {
     const me = await api("GET", "/api/v1/me");
     if (me.must_change_password) return passwordScreen();
+    if (me.is_platform_admin && !me.context) return setupScreen();
     if (!me.context) return branchScreen();
     return floor(me);
   } catch {
@@ -83,6 +84,100 @@ function passwordScreen() {
         new_password: form.get("new_password"),
       });
       start();
+    } catch (error) {
+      showError(error);
+    }
+  };
+}
+
+function setupScreen() {
+  const state = { companyId: null, branchId: null };
+  screen("Local", `
+    <form id="company" class="stack">
+      <label>Empresa<input name="name" required></label>
+      <button class="primary" type="submit">Crear empresa</button>
+    </form>
+    <form id="branch" class="stack" hidden>
+      <label>Sucursal<input name="name" required></label>
+      <button class="primary" type="submit">Crear sucursal</button>
+    </form>
+    <form id="product" class="stack" hidden>
+      <label>Producto<input name="name" required></label>
+      <label>Precio<input name="amount" inputmode="numeric" required></label>
+      <button class="primary" type="submit">Agregar a la carta</button>
+    </form>
+    <form id="waiter" class="stack" hidden>
+      <label>Garzón<input name="username" autocomplete="off" required></label>
+      <label>Contraseña temporal<input name="password" type="password" minlength="12" required></label>
+      <button class="primary" type="submit">Crear garzón</button>
+    </form>
+    <p id="setup-note"></p>
+    <p class="error"></p>`);
+  const note = document.querySelector("#setup-note");
+  document.querySelector("#company").onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      const name = new FormData(event.target).get("name");
+      const company = await api("POST", "/api/v1/companies", { code: String(name).trim(), name });
+      state.companyId = company.id;
+      note.textContent = "Empresa lista.";
+      document.querySelector("#branch").hidden = false;
+    } catch (error) {
+      showError(error);
+    }
+  };
+  document.querySelector("#branch").onsubmit = async (event) => {
+    event.preventDefault();
+    try {
+      const name = new FormData(event.target).get("name");
+      const branch = await api("POST", `/api/v1/companies/${state.companyId}/branches`, {
+        code: String(name).trim(),
+        name,
+        timezone: "America/Santiago",
+      });
+      state.branchId = branch.id;
+      note.textContent = "Sucursal lista.";
+      document.querySelector("#product").hidden = false;
+      document.querySelector("#waiter").hidden = false;
+    } catch (error) {
+      showError(error);
+    }
+  };
+  document.querySelector("#product").onsubmit = async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.target);
+    try {
+      const product = await api("POST", `/api/v1/companies/${state.companyId}/products`, { name: form.get("name") });
+      await api("POST", `/api/v1/branches/${state.branchId}/prices`, {
+        product_id: product.id,
+        amount: Number(form.get("amount")),
+      });
+      note.textContent = "Producto agregado.";
+      event.target.reset();
+    } catch (error) {
+      showError(error);
+    }
+  };
+  document.querySelector("#waiter").onsubmit = async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.target);
+    try {
+      const user = await api("POST", "/api/v1/users", {
+        username: form.get("username"),
+        temporary_password: form.get("password"),
+      });
+      await api("POST", "/api/v1/memberships", {
+        user_id: user.id,
+        company_id: state.companyId,
+        role: "member",
+      });
+      await api("POST", "/api/v1/assignments", {
+        user_id: user.id,
+        branch_id: state.branchId,
+        role: "waiter",
+      });
+      note.textContent = "Garzón creado. Ya puede entrar y cambiar la contraseña.";
+      event.target.reset();
     } catch (error) {
       showError(error);
     }

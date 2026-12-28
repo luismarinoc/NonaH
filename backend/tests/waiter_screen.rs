@@ -48,6 +48,124 @@ async fn text(app: &axum::Router, uri: &str) -> (StatusCode, String) {
     (status, String::from_utf8(bytes.to_vec()).unwrap_or_default())
 }
 
+#[tokio::test]
+async fn admin_setup_creates_a_waiter_who_sees_the_priced_product() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (status, _, cookie) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "admin", "password": "temporary-pass-12"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/auth/change-password",
+        Some(&cookie),
+        Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"})),
+    )
+    .await;
+    let (me_status, me, _) = call(&app, "GET", "/api/v1/me", Some(&cookie), None).await;
+    assert_eq!(me_status, StatusCode::OK);
+    assert_eq!(me["is_platform_admin"], true);
+    let (_, company, _) = call(
+        &app,
+        "POST",
+        "/api/v1/companies",
+        Some(&cookie),
+        Some(json!({"code": "Local", "name": "Local"})),
+    )
+    .await;
+    let company = company["id"].as_str().unwrap();
+    let (_, branch, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/companies/{company}/branches"),
+        Some(&cookie),
+        Some(json!({"code": "Sala", "name": "Sala", "timezone": "America/Santiago"})),
+    )
+    .await;
+    let branch = branch["id"].as_str().unwrap();
+    let (_, product, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/companies/{company}/products"),
+        Some(&cookie),
+        Some(json!({"name": "Completo"})),
+    )
+    .await;
+    let _ = call(
+        &app,
+        "POST",
+        &format!("/api/v1/branches/{branch}/prices"),
+        Some(&cookie),
+        Some(json!({"product_id": product["id"], "amount": 2500})),
+    )
+    .await;
+    let (_, user, _) = call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(&cookie),
+        Some(json!({"username": "mesa", "temporary_password": "temporary-pass-12"})),
+    )
+    .await;
+    let user_id = user["id"].as_str().unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/memberships",
+        Some(&cookie),
+        Some(json!({"user_id": user_id, "company_id": company, "role": "member"})),
+    )
+    .await;
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/assignments",
+        Some(&cookie),
+        Some(json!({"user_id": user_id, "branch_id": branch, "role": "waiter"})),
+    )
+    .await;
+    let (_, _, waiter) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "mesa", "password": "temporary-pass-12"})),
+    )
+    .await;
+    let waiter = waiter.unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/auth/change-password",
+        Some(&waiter),
+        Some(json!({"current_password": "temporary-pass-12", "new_password": "changed-password-12"})),
+    )
+    .await;
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/me/active-branch",
+        Some(&waiter),
+        Some(json!({"branch_id": branch})),
+    )
+    .await;
+    let (catalog_status, catalog, _) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    assert_eq!(catalog_status, StatusCode::OK);
+    assert_eq!(catalog[0]["name"], "Completo");
+    assert_eq!(catalog[0]["amount"], 2500);
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("setupScreen"));
+    assert!(script.contains("/api/v1/assignments"));
+}
+
 #[test]
 fn waiter_screen_shows_daily_quantities_without_html_interpolation() {
     let script = include_str!("../static/app.js");

@@ -1407,6 +1407,7 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
     Json(json!({
         "username": username_of(&state, actor.user_id).await,
         "must_change_password": actor.must_change_password,
+        "is_platform_admin": actor.is_platform_admin,
         "context": context
     }))
     .into_response()
