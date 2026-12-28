@@ -159,6 +159,18 @@ async fn kitchen_sees_only_open_lines_in_its_active_branch_from_all_waiters() {
     let (_, after, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
     assert_eq!(after.as_array().unwrap().len(), 1);
     assert!(after.as_array().unwrap().iter().all(|line| line["name"] != "Sopa"));
+    let (_, catalog, _) = call(&app, "GET", "/api/v1/catalog", Some(&first), None).await;
+    let sopa_product = catalog.as_array().unwrap().iter().find(|item| item["name"] == "Sopa").unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{first_id}/lines"),
+        Some(&first),
+        Some(json!({"product_id": sopa_product["id"], "quantity": 1})),
+    )
+    .await;
+    let (_, again, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
+    assert!(again.as_array().unwrap().iter().any(|line| line["name"] == "Sopa"));
 }
 
 #[test]

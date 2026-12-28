@@ -1296,7 +1296,7 @@ async fn add_line(
         "INSERT INTO bill_lines (id, bill_id, product_id, name, quantity, unit_amount, note)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (bill_id, product_id, unit_amount, note)
-         DO UPDATE SET quantity = bill_lines.quantity + EXCLUDED.quantity",
+         DO UPDATE SET quantity = bill_lines.quantity + EXCLUDED.quantity, ready = false",
     )
     .bind(Uuid::new_v4())
     .bind(bill_id)
