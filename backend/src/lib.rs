@@ -69,8 +69,9 @@ pub async fn bootstrap_admin(
 
 pub async fn reset_database(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "TRUNCATE audit_events, login_attempts, cash_sessions, sessions, user_operational_contexts,
-         user_branches, company_memberships, branches, companies, users RESTART IDENTITY CASCADE",
+        "TRUNCATE bill_lines, bills, branch_prices, products, audit_events, login_attempts,
+         cash_sessions, sessions, user_operational_contexts, user_branches, company_memberships,
+         branches, companies, users RESTART IDENTITY CASCADE",
     )
     .execute(pool)
     .await?;
@@ -95,6 +96,14 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/me/active-branch", post(activate_branch))
         .route("/api/v1/cash-sessions/open", post(open_cash))
         .route("/api/v1/operations/ping", post(ping))
+        .route("/api/v1/companies/{id}/products", post(create_product))
+        .route("/api/v1/branches/{id}/prices", post(set_price))
+        .route("/api/v1/bills", post(open_bill))
+        .route("/api/v1/bills/{id}", get(get_bill))
+        .route("/api/v1/bills/{id}/lines", post(add_line))
+        .route("/api/v1/bills/{id}/close", post(close_bill))
+        .route("/api/v1/bills/{id}/cancel", post(cancel_bill))
+        .route("/api/v1/reports/day", get(day_report))
         .layer(middleware::from_fn(require_csrf))
         .with_state(state)
 }
@@ -937,6 +946,443 @@ async fn ping(
     )
     .await;
     Json(json!({ "company_id": company_id, "branch_id": branch_id })).into_response()
+}
+
+#[derive(Deserialize)]
+struct ProductBody {
+    name: String,
+}
+
+async fn create_product(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<ProductBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await {
+        return forbidden();
+    }
+    let name = body.name.trim();
+    if name.is_empty() {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_PRODUCT", "Name is required");
+    }
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query("INSERT INTO products (id, company_id, name) VALUES ($1, $2, $3)")
+        .bind(id)
+        .bind(company_id)
+        .bind(name)
+        .execute(&state.pool)
+        .await;
+    if inserted.is_err() {
+        return error_response(StatusCode::CONFLICT, "CONFLICT", "Product was not created");
+    }
+    created(json!({ "id": id, "name": name }))
+}
+
+#[derive(Deserialize)]
+struct PriceBody {
+    product_id: Uuid,
+    amount: i32,
+}
+
+async fn set_price(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(branch_id): Path<Uuid>,
+    Json(body): Json<PriceBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if body.amount < 0 {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_AMOUNT", "Amount must be zero or more");
+    }
+    let branch = sqlx::query_as::<_, (Uuid,)>(
+        "SELECT company_id FROM branches WHERE id = $1 AND status = 'active'",
+    )
+    .bind(branch_id)
+    .fetch_optional(&state.pool)
+    .await;
+    let Ok(Some((company_id,))) = branch else {
+        return not_found();
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await {
+        return forbidden();
+    }
+    let product = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM products WHERE id = $1 AND company_id = $2 AND status = 'active')",
+    )
+    .bind(body.product_id)
+    .bind(company_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false);
+    if !product {
+        return not_found();
+    }
+    let saved = sqlx::query(
+        "INSERT INTO branch_prices (product_id, branch_id, company_id, amount)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (product_id, branch_id) DO UPDATE SET amount = EXCLUDED.amount",
+    )
+    .bind(body.product_id)
+    .bind(branch_id)
+    .bind(company_id)
+    .bind(body.amount)
+    .execute(&state.pool)
+    .await;
+    if saved.is_err() {
+        return internal();
+    }
+    created(json!({ "product_id": body.product_id, "amount": body.amount }))
+}
+
+#[derive(Deserialize)]
+struct OpenBillBody {
+    table_label: Option<String>,
+}
+
+async fn open_bill(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<OpenBillBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let id = Uuid::new_v4();
+    let label = body.table_label.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    let inserted = sqlx::query(
+        "INSERT INTO bills (id, company_id, branch_id, created_by, table_label, status)
+         VALUES ($1, $2, $3, $4, $5, 'open')",
+    )
+    .bind(id)
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(actor.user_id)
+    .bind(label)
+    .execute(&state.pool)
+    .await;
+    if inserted.is_err() {
+        return internal();
+    }
+    created(json!({ "id": id, "status": "open", "table_label": label }))
+}
+
+#[derive(Deserialize)]
+struct LineBody {
+    product_id: Uuid,
+    quantity: i32,
+    amount: Option<i32>,
+}
+
+async fn add_line(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bill_id): Path<Uuid>,
+    Json(body): Json<LineBody>,
+) -> Response {
+    let _ = body.amount;
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    if body.quantity <= 0 {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_QUANTITY", "Quantity must be positive");
+    }
+    let bill = sqlx::query_as::<_, (String,)>(
+        "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3",
+    )
+    .bind(bill_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_optional(&state.pool)
+    .await;
+    let Ok(Some((status,))) = bill else {
+        return not_found();
+    };
+    if status != "open" {
+        return error_response(StatusCode::CONFLICT, "BILL_CLOSED", "Bill is not open");
+    }
+    let price = sqlx::query_as::<_, (String, i32)>(
+        "SELECT p.name, bp.amount
+         FROM products p
+         JOIN branch_prices bp ON bp.product_id = p.id
+         WHERE p.id = $1 AND p.company_id = $2 AND p.status = 'active'
+           AND bp.branch_id = $3 AND bp.company_id = $2",
+    )
+    .bind(body.product_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_optional(&state.pool)
+    .await;
+    let Ok(Some((name, unit_amount))) = price else {
+        return not_found();
+    };
+    let line_id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        "INSERT INTO bill_lines (id, bill_id, product_id, name, quantity, unit_amount)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(line_id)
+    .bind(bill_id)
+    .bind(body.product_id)
+    .bind(&name)
+    .bind(body.quantity)
+    .bind(unit_amount)
+    .execute(&state.pool)
+    .await;
+    if inserted.is_err() {
+        return internal();
+    }
+    created(json!({
+        "id": line_id,
+        "name": name,
+        "quantity": body.quantity,
+        "unit_amount": unit_amount
+    }))
+}
+
+#[derive(Deserialize)]
+struct CloseBody {
+    operation_number: Option<String>,
+}
+
+async fn close_bill(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bill_id): Path<Uuid>,
+    body: Option<Json<CloseBody>>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let current = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT status, operation_number FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3",
+    )
+    .bind(bill_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_optional(&state.pool)
+    .await;
+    let Ok(Some((status, stored_number))) = current else {
+        return not_found();
+    };
+    if status == "cancelled" {
+        return error_response(StatusCode::CONFLICT, "BILL_CANCELLED", "Bill is cancelled");
+    }
+    if status == "closed" {
+        return bill_summary(&state, bill_id, stored_number).await;
+    }
+    let requested = body.and_then(|Json(body)| body.operation_number);
+    let operation_number = match reference_number(requested.as_deref()) {
+        Ok(value) => value,
+        Err(()) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "CARD_DATA_REJECTED",
+                "That number is not stored",
+            );
+        }
+    };
+    let lines: i64 = sqlx::query_scalar("SELECT count(*) FROM bill_lines WHERE bill_id = $1")
+        .bind(bill_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or(0);
+    if lines == 0 {
+        return error_response(StatusCode::CONFLICT, "EMPTY_BILL", "Bill has no lines");
+    }
+    let updated = sqlx::query(
+        "UPDATE bills
+         SET status = 'closed', closed_at = now(), operation_number = $4
+         WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND status = 'open'",
+    )
+    .bind(bill_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(operation_number.as_deref())
+    .execute(&state.pool)
+    .await;
+    if updated.is_err() {
+        return internal();
+    }
+    bill_summary(&state, bill_id, operation_number).await
+}
+
+async fn cancel_bill(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bill_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let updated = sqlx::query(
+        "UPDATE bills SET status = 'cancelled'
+         WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND status = 'open'",
+    )
+    .bind(bill_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .execute(&state.pool)
+    .await;
+    match updated {
+        Ok(result) if result.rows_affected() == 1 => Json(json!({ "status": "cancelled" })).into_response(),
+        Ok(_) => {
+            let status = sqlx::query_scalar::<_, String>(
+                "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3",
+            )
+            .bind(bill_id)
+            .bind(company_id)
+            .bind(branch_id)
+            .fetch_optional(&state.pool)
+            .await;
+            match status {
+                Ok(Some(status)) if status == "cancelled" => {
+                    Json(json!({ "status": "cancelled" })).into_response()
+                }
+                Ok(Some(_)) => error_response(StatusCode::CONFLICT, "BILL_CLOSED", "Closed bill is not cancelled"),
+                _ => not_found(),
+            }
+        }
+        Err(_) => internal(),
+    }
+}
+
+async fn get_bill(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bill_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let found = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3)",
+    )
+    .bind(bill_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false);
+    if !found {
+        return not_found();
+    }
+    bill_summary(&state, bill_id, None).await
+}
+
+async fn day_report(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let rows = sqlx::query_as::<_, ReportLine>(
+        "SELECT bl.name, sum(bl.quantity)::int AS quantity, sum(bl.quantity * bl.unit_amount)::bigint AS amount
+         FROM bills b
+         JOIN bill_lines bl ON bl.bill_id = b.id
+         JOIN branches br ON br.id = b.branch_id
+         WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'closed'
+           AND (b.closed_at AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date
+         GROUP BY bl.name
+         ORDER BY bl.name",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    let total: i64 = rows.iter().map(|line| line.amount).sum();
+    let bill_count: i64 = sqlx::query_scalar(
+        "SELECT count(*)
+         FROM bills b
+         JOIN branches br ON br.id = b.branch_id
+         WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'closed'
+           AND (b.closed_at AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(0);
+    Json(json!({
+        "total": total,
+        "bill_count": bill_count,
+        "lines": rows.iter().map(|line| json!({
+            "name": line.name,
+            "quantity": line.quantity,
+            "amount": line.amount
+        })).collect::<Vec<_>>()
+    }))
+    .into_response()
+}
+
+#[derive(sqlx::FromRow)]
+struct ReportLine {
+    name: String,
+    quantity: i32,
+    amount: i64,
+}
+
+async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<String>) -> Response {
+    let stored = sqlx::query_as::<_, (String, Option<String>)>(
+        "SELECT status, operation_number FROM bills WHERE id = $1",
+    )
+    .bind(bill_id)
+    .fetch_one(&state.pool)
+    .await;
+    let Ok((status, stored_number)) = stored else {
+        return internal();
+    };
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(sum(quantity * unit_amount), 0)::bigint FROM bill_lines WHERE bill_id = $1",
+    )
+    .bind(bill_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(0);
+    Json(json!({
+        "id": bill_id,
+        "status": status,
+        "total": total,
+        "operation_number": operation_number.or(stored_number)
+    }))
+    .into_response()
+}
+
+fn reference_number(value: Option<&str>) -> Result<Option<String>, ()> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if value.chars().count() > 20 {
+        return Err(());
+    }
+    if value.chars().all(|character| character.is_ascii_digit()) && (13..=19).contains(&value.len()) {
+        return Err(());
+    }
+    Ok(Some(value.to_string()))
 }
 
 #[derive(Clone)]

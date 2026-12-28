@@ -2,7 +2,9 @@
 
 Point of sale for restaurants. This repository currently contains the identity foundation: companies, branches, first-party login, and one active branch per person.
 
-It does not take payments, store card data, or talk to Transbank. Collection stays outside the application. The waiter bill is the next slice.
+It does not take payments, store card data, or talk to Transbank. Collection stays outside the application.
+
+A waiter with an active branch opens a bill, adds products, and closes it. The price comes from the branch, not from the phone. `GET /api/v1/reports/day` returns the quantities and the total of bills closed today in that branch. A cancelled bill does not count. An operation number is an optional reference; a 13–19 digit card number is rejected.
 
 ## Local test environment
 

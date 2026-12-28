@@ -1,0 +1,423 @@
+use std::sync::OnceLock;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use backend::{bootstrap_admin, migrate, reset_database, router, test_config};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
+use tower::ServiceExt;
+
+fn lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+async fn app() -> axum::Router {
+    let _ = dotenvy::from_path("../.env");
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&url)
+        .await
+        .expect("connect");
+    migrate(&pool).await.expect("migrate");
+    reset_database(&pool).await.expect("reset");
+    bootstrap_admin(&pool, "admin", "temporary-pass-12", true)
+        .await
+        .expect("bootstrap");
+    router(pool, test_config())
+}
+
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    cookie: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-nonah-request", "1");
+    if let Some(cookie) = cookie {
+        builder = builder.header("cookie", format!("nonah_session={cookie}"));
+    }
+    let request = if let Some(body) = body {
+        builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let parsed = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    let cookie = response_cookie_unused();
+    let _ = cookie;
+    (status, parsed)
+}
+
+fn response_cookie_unused() -> Option<String> {
+    None
+}
+
+async fn call_cookie(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    cookie: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value, Option<String>) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-nonah-request", "1");
+    if let Some(cookie) = cookie {
+        builder = builder.header("cookie", format!("nonah_session={cookie}"));
+    }
+    let request = if let Some(body) = body {
+        builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let set_cookie = response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            value
+                .split(';')
+                .next()
+                .and_then(|part| part.strip_prefix("nonah_session="))
+                .map(str::to_string)
+        });
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let parsed = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, parsed, set_cookie)
+}
+
+fn code(body: &Value) -> Option<&str> {
+    body.get("error")
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_str)
+}
+
+async fn login(app: &axum::Router, username: &str, password: &str) -> String {
+    let (status, _, cookie) = call_cookie(
+        app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": username, "password": password})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "login {username}");
+    cookie.expect("cookie")
+}
+
+async fn admin(app: &axum::Router) -> String {
+    let cookie = login(app, "admin", "temporary-pass-12").await;
+    let (status, _) = call(
+        app,
+        "POST",
+        "/api/v1/auth/change-password",
+        Some(&cookie),
+        Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    cookie
+}
+
+async fn company(app: &axum::Router, admin: &str, code: &str) -> String {
+    let (status, body) = call(
+        app,
+        "POST",
+        "/api/v1/companies",
+        Some(admin),
+        Some(json!({"code": code, "name": code})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["id"].as_str().unwrap().to_string()
+}
+
+async fn branch(app: &axum::Router, admin: &str, company: &str, code: &str) -> String {
+    let (status, body) = call(
+        app,
+        "POST",
+        &format!("/api/v1/companies/{company}/branches"),
+        Some(admin),
+        Some(json!({"code": code, "name": code, "timezone": "America/Santiago"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["id"].as_str().unwrap().to_string()
+}
+
+async fn waiter(app: &axum::Router, admin: &str, company: &str, branch: &str, username: &str) -> String {
+    let (status, user) = call(
+        app,
+        "POST",
+        "/api/v1/users",
+        Some(admin),
+        Some(json!({"username": username, "temporary_password": "temporary-pass-12"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{user}");
+    let user_id = user["id"].as_str().unwrap();
+    let (member, _) = call(
+        app,
+        "POST",
+        "/api/v1/memberships",
+        Some(admin),
+        Some(json!({"user_id": user_id, "company_id": company, "role": "member"})),
+    )
+    .await;
+    assert_eq!(member, StatusCode::CREATED);
+    let (assigned, _) = call(
+        app,
+        "POST",
+        "/api/v1/assignments",
+        Some(admin),
+        Some(json!({"user_id": user_id, "branch_id": branch, "role": "waiter"})),
+    )
+    .await;
+    assert_eq!(assigned, StatusCode::CREATED);
+    let cookie = login(app, username, "temporary-pass-12").await;
+    let (changed, _) = call(
+        app,
+        "POST",
+        "/api/v1/auth/change-password",
+        Some(&cookie),
+        Some(json!({"current_password": "temporary-pass-12", "new_password": "changed-password-12"})),
+    )
+    .await;
+    assert_eq!(changed, StatusCode::OK);
+    let (activated, body) = call(
+        app,
+        "POST",
+        "/api/v1/me/active-branch",
+        Some(&cookie),
+        Some(json!({"branch_id": branch})),
+    )
+    .await;
+    assert_eq!(activated, StatusCode::OK, "{body}");
+    cookie
+}
+
+async fn product(app: &axum::Router, admin: &str, company: &str, branch: &str, name: &str, amount: i64) -> String {
+    let (status, body) = call(
+        app,
+        "POST",
+        &format!("/api/v1/companies/{company}/products"),
+        Some(admin),
+        Some(json!({"name": name})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["id"].as_str().unwrap().to_string();
+    let (priced, priced_body) = call(
+        app,
+        "POST",
+        &format!("/api/v1/branches/{branch}/prices"),
+        Some(admin),
+        Some(json!({"product_id": id, "amount": amount})),
+    )
+    .await;
+    assert_eq!(priced, StatusCode::CREATED, "{priced_body}");
+    id
+}
+
+#[tokio::test]
+async fn waiter_closes_a_bill_and_the_day_shows_quantities_and_total() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let drink = product(&app, &admin, &company, &branch, "Bebida", 1500).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+
+    let (opened, bill) = call(
+        &app,
+        "POST",
+        "/api/v1/bills",
+        Some(&waiter),
+        Some(json!({"table_label": "Mesa 4"})),
+    )
+    .await;
+    assert_eq!(opened, StatusCode::CREATED, "{bill}");
+    let bill_id = bill["id"].as_str().unwrap();
+
+    let (line, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{bill_id}/lines"),
+        Some(&waiter),
+        Some(json!({"product_id": burger, "quantity": 2, "amount": 1})),
+    )
+    .await;
+    assert_eq!(line, StatusCode::CREATED);
+    let (line, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{bill_id}/lines"),
+        Some(&waiter),
+        Some(json!({"product_id": drink, "quantity": 1})),
+    )
+    .await;
+    assert_eq!(line, StatusCode::CREATED);
+
+    let (closed, closed_body) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{bill_id}/close"),
+        Some(&waiter),
+        Some(json!({"operation_number": "987654"})),
+    )
+    .await;
+    assert_eq!(closed, StatusCode::OK, "{closed_body}");
+    assert_eq!(closed_body["total"], json!(8500));
+    assert_eq!(closed_body["operation_number"], json!("987654"));
+    assert!(closed_body.get("payment").is_none());
+
+    let (again, again_body) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{bill_id}/close"),
+        Some(&waiter),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(again, StatusCode::OK);
+    assert_eq!(again_body["total"], json!(8500));
+
+    let (report_status, report) = call(&app, "GET", "/api/v1/reports/day", Some(&waiter), None).await;
+    assert_eq!(report_status, StatusCode::OK, "{report}");
+    assert_eq!(report["total"], json!(8500));
+    assert_eq!(report["bill_count"], json!(1));
+    let lines = report["lines"].as_array().unwrap();
+    assert!(lines.iter().any(|line| line["name"] == "Hamburguesa" && line["quantity"] == 2));
+    assert!(lines.iter().any(|line| line["name"] == "Bebida" && line["quantity"] == 1));
+}
+
+#[tokio::test]
+async fn cancelled_bill_does_not_count_and_a_card_number_is_rejected() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let (opened, bill) = call(
+        &app,
+        "POST",
+        "/api/v1/bills",
+        Some(&waiter),
+        Some(json!({"table_label": "Mesa 1"})),
+    )
+    .await;
+    let bill_id = bill["id"].as_str().unwrap();
+    assert_eq!(opened, StatusCode::CREATED);
+    let _ = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{bill_id}/lines"),
+        Some(&waiter),
+        Some(json!({"product_id": burger, "quantity": 1})),
+    )
+    .await;
+    let (rejected, rejected_body) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{bill_id}/close"),
+        Some(&waiter),
+        Some(json!({"operation_number": "4111111111111111"})),
+    )
+    .await;
+    assert_eq!(rejected, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&rejected_body), Some("CARD_DATA_REJECTED"));
+    let (cancelled, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{bill_id}/cancel"),
+        Some(&waiter),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(cancelled, StatusCode::OK);
+    let (_, report) = call(&app, "GET", "/api/v1/reports/day", Some(&waiter), None).await;
+    assert_eq!(report["total"], json!(0));
+    assert_eq!(report["bill_count"], json!(0));
+}
+
+#[tokio::test]
+async fn another_company_cannot_see_the_bill_or_the_day() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company_a = company(&app, &admin, "E01").await;
+    let company_b = company(&app, &admin, "E02").await;
+    let branch_a = branch(&app, &admin, &company_a, "S01").await;
+    let branch_b = branch(&app, &admin, &company_b, "S01").await;
+    let burger = product(&app, &admin, &company_a, &branch_a, "Hamburguesa", 3500).await;
+    let waiter_a = waiter(&app, &admin, &company_a, &branch_a, "garzon-a").await;
+    let waiter_b = waiter(&app, &admin, &company_b, &branch_b, "garzon-b").await;
+    let (_, bill) = call(
+        &app,
+        "POST",
+        "/api/v1/bills",
+        Some(&waiter_a),
+        Some(json!({"table_label": "Mesa 2"})),
+    )
+    .await;
+    let bill_id = bill["id"].as_str().unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{bill_id}/lines"),
+        Some(&waiter_a),
+        Some(json!({"product_id": burger, "quantity": 1})),
+    )
+    .await;
+    let _ = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{bill_id}/close"),
+        Some(&waiter_a),
+        Some(json!({})),
+    )
+    .await;
+    let (hidden, hidden_body) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/bills/{bill_id}"),
+        Some(&waiter_b),
+        None,
+    )
+    .await;
+    assert_eq!(hidden, StatusCode::NOT_FOUND);
+    assert!(!hidden_body.to_string().contains("Hamburguesa"));
+    let (_, report) = call(&app, "GET", "/api/v1/reports/day", Some(&waiter_b), None).await;
+    assert_eq!(report["total"], json!(0));
+    assert_eq!(report["bill_count"], json!(0));
+}
