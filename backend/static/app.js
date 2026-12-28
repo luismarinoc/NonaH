@@ -469,6 +469,7 @@ async function floor() {
       <div class="catalog-side">
         <div class="open-bills" id="open-bills"></div>
         <div class="categories" id="categories"></div>
+        <div class="builder" id="builder" hidden></div>
         <div class="products" id="products"></div>
       </div>
       <section class="ticket">
@@ -515,23 +516,84 @@ async function floor() {
       amount.className = "amount";
       amount.textContent = money(item.amount);
       button.append(name, amount);
-      button.onclick = async () => {
-      try {
-        if (!bill.id || bill.status === "closed" || bill.status === "none") {
-          const table = document.querySelector("#table").value.trim() || "Mostrador";
-          bill = await api("POST", "/api/v1/bills", { table_label: table });
-        }
-        const note = document.querySelector("#line-note");
-        await api("POST", `/api/v1/bills/${bill.id}/lines`, { product_id: item.id, quantity: 1, note: note.value });
-        note.value = "";
-        bill = await api("GET", `/api/v1/bills/${bill.id}`);
-        renderBill();
-        await renderOpen();
-      } catch (error) {
-        showError(error);
-      }
-    };
+      button.onclick = () => openBuilder(item, button);
       products.append(button);
+    }
+  }
+  function splitList(value) {
+    return String(value || "").split("|").map((part) => part.trim()).filter(Boolean);
+  }
+  function openBuilder(item, button) {
+    const removables = splitList(item.removables);
+    const choices = splitList(item.choices);
+    if (removables.length === 0 && choices.length === 0) {
+      addProduct(item, "");
+      return;
+    }
+    document.querySelectorAll(".products button").forEach((node) => node.classList.remove("picked"));
+    button.classList.add("picked");
+    const builder = document.querySelector("#builder");
+    builder.hidden = false;
+    builder.replaceChildren();
+    const title = document.createElement("strong");
+    title.textContent = item.name;
+    builder.append(title);
+    let chosen = choices[0] || "";
+    for (const choice of choices) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip" + (choice === chosen ? " on" : "");
+      chip.textContent = choice;
+      chip.onclick = () => {
+        chosen = choice;
+        builder.querySelectorAll("button.chip").forEach((node) => {
+          if (choices.includes(node.textContent)) node.classList.toggle("on", node.textContent === chosen);
+        });
+      };
+      builder.append(chip);
+    }
+    const removed = new Set();
+    for (const ingredient of removables) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip";
+      chip.textContent = "Sin " + ingredient;
+      chip.onclick = () => {
+        if (removed.has(ingredient)) removed.delete(ingredient);
+        else removed.add(ingredient);
+        chip.classList.toggle("on");
+      };
+      builder.append(chip);
+    }
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "add";
+    add.textContent = "Agregar";
+    add.onclick = () => {
+      const parts = [];
+      if (chosen) parts.push(chosen);
+      for (const ingredient of removed) parts.push("Sin " + ingredient);
+      const typed = document.querySelector("#line-note").value.trim();
+      if (typed) parts.push(typed);
+      addProduct(item, parts.join(", "));
+      builder.hidden = true;
+      button.classList.remove("picked");
+    };
+    builder.append(add);
+  }
+  async function addProduct(item, note) {
+    try {
+      if (!bill.id || bill.status === "closed" || bill.status === "none") {
+        const table = document.querySelector("#table").value.trim() || "Mostrador";
+        bill = await api("POST", "/api/v1/bills", { table_label: table });
+      }
+      await api("POST", `/api/v1/bills/${bill.id}/lines`, { product_id: item.id, quantity: 1, note });
+      document.querySelector("#line-note").value = "";
+      bill = await api("GET", `/api/v1/bills/${bill.id}`);
+      renderBill();
+      await renderOpen();
+    } catch (error) {
+      showError(error);
     }
   }
   function renderCategories() {
@@ -543,6 +605,7 @@ async function floor() {
       if (name === selected) button.className = "active";
       button.onclick = () => {
         selected = name;
+        document.querySelector("#builder").hidden = true;
         renderCategories();
         renderProducts();
       };
