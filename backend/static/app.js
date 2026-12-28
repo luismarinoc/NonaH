@@ -523,10 +523,20 @@ async function floor() {
   function splitList(value) {
     return String(value || "").split("|").map((part) => part.trim()).filter(Boolean);
   }
+  function closeBuilder() {
+    const builder = document.querySelector("#builder");
+    if (!builder) return;
+    builder.hidden = true;
+    builder.replaceChildren();
+    document.querySelectorAll(".products button.picked").forEach((node) => node.classList.remove("picked"));
+    const note = document.querySelector("#line-note");
+    if (note) note.value = "";
+  }
   function openBuilder(item, button) {
     const removables = splitList(item.removables);
     const choices = splitList(item.choices);
     if (removables.length === 0 && choices.length === 0) {
+      closeBuilder();
       addProduct(item, "");
       return;
     }
@@ -576,8 +586,7 @@ async function floor() {
       const typed = document.querySelector("#line-note").value.trim();
       if (typed) parts.push(typed);
       addProduct(item, parts.join(", "));
-      builder.hidden = true;
-      button.classList.remove("picked");
+      closeBuilder();
     };
     builder.append(add);
   }
@@ -605,7 +614,7 @@ async function floor() {
       if (name === selected) button.className = "active";
       button.onclick = () => {
         selected = name;
-        document.querySelector("#builder").hidden = true;
+        closeBuilder();
         renderCategories();
         renderProducts();
       };

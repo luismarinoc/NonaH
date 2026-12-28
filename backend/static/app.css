@@ -136,6 +136,7 @@ button.back { min-height: 2.75rem; background: transparent; border: 1px solid #5
   border-radius: 0.9rem;
   padding: 0.7rem;
 }
+.builder[hidden] { display: none !important; }
 .builder button.chip { min-height: 3.1rem; background: #3a342e; }
 .builder button.chip.on { background: #7f1d1d; }
 .builder button.add { min-height: 3.4rem; background: #e8a54b; color: #1c1917; font-weight: 700; }
