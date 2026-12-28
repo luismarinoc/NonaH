@@ -108,7 +108,8 @@ function setupScreen() {
       <button class="primary" type="submit">Agregar a la carta</button>
     </form>
     <form id="waiter" class="stack" hidden>
-      <label>Garzón<input name="username" autocomplete="off" required></label>
+      <label>Rol<select name="role"><option value="waiter">Garzón</option><option value="kitchen">Cocina</option></select></label>
+      <label>Usuario<input name="username" autocomplete="off" required></label>
       <label>Contraseña temporal<input name="password" type="password" minlength="12" required></label>
       <button class="primary" type="submit">Crear garzón</button>
     </form>
@@ -263,7 +264,7 @@ function setupScreen() {
       await api("POST", "/api/v1/assignments", {
         user_id: user.id,
         branch_id: state.branchId,
-        role: "waiter",
+        role: form.get("role"),
       });
       note.textContent = "Garzón creado. Ya puede entrar y cambiar la contraseña.";
       event.target.reset();

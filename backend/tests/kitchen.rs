@@ -135,8 +135,30 @@ async fn kitchen_sees_only_open_lines_in_its_active_branch_from_all_waiters() {
     assert_eq!(status, StatusCode::OK, "{lines}");
     let lines = lines.as_array().expect("lines array");
     assert_eq!(lines.len(), 2);
-    assert!(lines.contains(&json!({"bill_id": first_id, "table_label": "Mesa 1", "name": "Sopa", "quantity": 2, "note": ""})));
-    assert!(lines.contains(&json!({"bill_id": second_id, "table_label": "Mesa 2", "name": "Pan", "quantity": 2, "note": ""})));
+    assert!(lines.iter().any(|line| line["bill_id"] == first_id && line["name"] == "Sopa" && line["quantity"] == 2));
+    assert!(lines.iter().any(|line| line["bill_id"] == second_id && line["name"] == "Pan" && line["quantity"] == 2));
+    let sopa = lines.iter().find(|line| line["name"] == "Sopa").unwrap();
+    let (denied, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/kitchen/lines/{}/ready", sopa["id"].as_str().unwrap()),
+        Some(&first),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(denied, StatusCode::FORBIDDEN);
+    let (ready, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/kitchen/lines/{}/ready", sopa["id"].as_str().unwrap()),
+        Some(&kitchen),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(ready, StatusCode::OK);
+    let (_, after, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
+    assert_eq!(after.as_array().unwrap().len(), 1);
+    assert!(after.as_array().unwrap().iter().all(|line| line["name"] != "Sopa"));
 }
 
 #[test]

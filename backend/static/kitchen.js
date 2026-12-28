@@ -18,7 +18,18 @@ async function refresh() {
       const item = document.createElement("span");
       item.className = "item";
       item.textContent = line.quantity + " × " + line.name + (line.note ? " (" + line.note + ")" : "");
-      row.append(table, item);
+      const done = document.createElement("button");
+      done.type = "button";
+      done.textContent = "Listo";
+      done.onclick = async () => {
+        await fetch("/api/v1/kitchen/lines/" + line.id + "/ready", {
+          method: "POST",
+          credentials: "include",
+          headers: { "X-Nonah-Request": "1" },
+        });
+        refresh();
+      };
+      row.append(table, item, done);
       linesNode.append(row);
     }
     statusNode.textContent = lines.length ? `${lines.length} líneas abiertas` : "No hay líneas abiertas.";
