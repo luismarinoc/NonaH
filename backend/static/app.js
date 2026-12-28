@@ -98,8 +98,37 @@ function passwordScreen() {
 }
 
 function setupScreen() {
-  const state = { companyId: null, branchId: null, companyName: "", branchName: "" };
-  localsHome();
+  const state = { companyId: null, branchId: null, companyName: "", branchName: "", places: [] };
+  enterAdmin();
+
+  async function enterAdmin() {
+    const companies = await api("GET", "/api/v1/companies");
+    const places = [];
+    for (const company of companies) {
+      const branches = await api("GET", "/api/v1/companies/" + company.id + "/branches");
+      for (const branch of branches) places.push({ company, branch });
+    }
+    state.places = places;
+    if (places.length === 1) return localHome(places[0].company, places[0].branch);
+    if (places.length > 1) return choosePlace();
+    return newCompany();
+  }
+
+  function choosePlace() {
+    screen("Eleg\u00ed el local", `<div class="stack" id="locals"></div>`);
+    const list = document.querySelector("#locals");
+    for (const place of state.places) {
+      const button = document.createElement("button");
+      button.textContent = place.company.name + " \u00b7 " + place.branch.name;
+      button.onclick = () => localHome(place.company, place.branch);
+      list.append(button);
+    }
+    const create = document.createElement("button");
+    create.className = "back";
+    create.textContent = "Nuevo local";
+    create.onclick = () => newCompany();
+    list.append(create);
+  }
 
   function back(label, action) {
     const button = document.createElement("button");
@@ -187,7 +216,13 @@ function setupScreen() {
     state.branchName = branch.name;
     screen(branch.name, `<p id="place"></p><nav id="local-nav"></nav><p class="error"></p>`);
     document.querySelector("#place").textContent = company.name;
-    document.querySelector("main").prepend(back("Locales", localsHome));
+    const leave = state.places.length > 1
+      ? back("Cambiar local", choosePlace)
+      : back("Salir", async () => {
+          await api("POST", "/api/v1/auth/logout", {});
+          loginScreen();
+        });
+    document.querySelector("main").prepend(leave);
     const nav = document.querySelector("#local-nav");
     for (const item of [
       ["Carta", () => menuScreen()],
