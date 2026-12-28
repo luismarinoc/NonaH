@@ -1614,7 +1614,7 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
     .await
     .unwrap_or(0);
     let lines = sqlx::query_as::<_, BillLineRow>(
-        "SELECT product_id, name, quantity, unit_amount, note FROM bill_lines WHERE bill_id = $1 ORDER BY name, note",
+        "SELECT product_id, name, quantity, unit_amount, note, ready FROM bill_lines WHERE bill_id = $1 ORDER BY name, note",
     )
     .bind(bill_id)
     .fetch_all(&state.pool)
@@ -1631,7 +1631,8 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
             "name": line.name,
             "quantity": line.quantity,
             "unit_amount": line.unit_amount,
-            "note": line.note
+            "note": line.note,
+            "ready": line.ready
         })).collect::<Vec<_>>()
     }))
     .into_response()
@@ -1644,6 +1645,7 @@ struct BillLineRow {
     quantity: i32,
     unit_amount: i32,
     note: String,
+    ready: bool,
 }
 
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {

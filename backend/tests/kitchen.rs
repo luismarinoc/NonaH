@@ -156,6 +156,8 @@ async fn kitchen_sees_only_open_lines_in_its_active_branch_from_all_waiters() {
     )
     .await;
     assert_eq!(ready, StatusCode::OK);
+    let (_, ticket, _) = call(&app, "GET", &format!("/api/v1/bills/{first_id}"), Some(&first), None).await;
+    assert!(ticket["lines"].as_array().unwrap().iter().any(|line| line["name"] == "Sopa" && line["ready"] == true));
     let (_, after, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
     assert_eq!(after.as_array().unwrap().len(), 1);
     assert!(after.as_array().unwrap().iter().all(|line| line["name"] != "Sopa"));

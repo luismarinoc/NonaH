@@ -347,7 +347,7 @@ async function floor() {
       const row = document.createElement("p");
       row.className = "row";
       const label = document.createElement("span");
-      label.textContent = line.quantity + " " + line.name;
+      label.textContent = line.quantity + " " + line.name + (line.ready ? " · listo" : "");
       if (line.note) {
         const note = document.createElement("small");
         note.textContent = line.note;
