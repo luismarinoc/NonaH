@@ -970,3 +970,37 @@ async fn open_tables_come_in_arrival_order_with_the_counter_first() {
     assert_eq!(labels, vec!["mostrador", "Mesa 2", "Mesa 1", "LuisMostrador"]);
     assert!(open.as_array().unwrap().iter().all(|bill| bill["minutes_open"] == json!(0)));
 }
+
+#[tokio::test]
+async fn todays_closed_bills_show_their_number_time_and_whether_the_waiter_can_still_reopen() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let recent = open_with_line(&app, &waiter, &burger, "Mesa 1").await;
+    let old = open_with_line(&app, &waiter, &burger, "Mesa 2").await;
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{recent}/close"), Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
+    assert_eq!(closed, StatusCode::OK);
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{old}/close"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(closed, StatusCode::OK);
+    age_closing(&old, 11).await;
+
+    let (status, today) = call(&app, "GET", "/api/v1/bills/today", Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{today}");
+    let today = today.as_array().unwrap();
+    assert_eq!(today.len(), 2);
+    let first = &today[0];
+    assert_eq!(first["table_label"], "Mesa 1");
+    assert_eq!(first["total"], json!(3500));
+    assert_eq!(first["items"], json!(1));
+    assert_eq!(first["operation_number"], "4821");
+    assert!(first["closed_at"].is_string());
+    assert_eq!(first["can_reopen"], json!(true));
+    let second = &today[1];
+    assert_eq!(second["table_label"], "Mesa 2");
+    assert_eq!(second["operation_number"], Value::Null);
+    assert_eq!(second["can_reopen"], json!(false));
+}

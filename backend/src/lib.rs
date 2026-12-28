@@ -2196,19 +2196,24 @@ async fn todays_bills(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
         return revoked();
     };
-    let rows = sqlx::query_as::<_, OpenBill>(
-        "SELECT b.id, b.table_label, COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total
+    let rows = sqlx::query_as::<_, ClosedBill>(
+        "SELECT b.id, b.table_label, b.operation_number,
+                COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total,
+                COALESCE(sum(bl.quantity), 0)::int AS items,
+                to_char(b.closed_at AT TIME ZONE br.timezone, 'HH24:MI') AS closed_at,
+                (b.closed_at > now() - make_interval(mins => $4)) AS can_reopen
          FROM bills b
          JOIN branches br ON br.id = b.branch_id
          LEFT JOIN bill_lines bl ON bl.bill_id = b.id
          WHERE b.company_id = $1 AND b.branch_id = $2 AND b.created_by = $3 AND b.status = 'closed'
            AND (b.closed_at AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date
-         GROUP BY b.id
+         GROUP BY b.id, br.timezone
          ORDER BY b.closed_at DESC",
     )
     .bind(company_id)
     .bind(branch_id)
     .bind(actor.user_id)
+    .bind(WAITER_REOPEN_MINUTES)
     .fetch_all(&state.pool)
     .await;
     let Ok(rows) = rows else {
@@ -2217,9 +2222,24 @@ async fn todays_bills(State(state): State<AppState>, headers: HeaderMap) -> Resp
     Json(json!(rows.iter().map(|row| json!({
         "id": row.id,
         "table_label": row.table_label,
-        "total": row.total
+        "total": row.total,
+        "items": row.items,
+        "operation_number": row.operation_number,
+        "closed_at": row.closed_at,
+        "can_reopen": row.can_reopen
     })).collect::<Vec<_>>()))
     .into_response()
+}
+
+#[derive(sqlx::FromRow)]
+struct ClosedBill {
+    id: Uuid,
+    table_label: Option<String>,
+    operation_number: Option<String>,
+    total: i64,
+    items: i32,
+    closed_at: Option<String>,
+    can_reopen: bool,
 }
 
 async fn current_bill(State(state): State<AppState>, headers: HeaderMap) -> Response {
