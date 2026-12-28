@@ -137,9 +137,7 @@ button.back { min-height: 2.75rem; background: transparent; border: 1px solid #5
 .flash:empty { display: none; }
 .flash { color: #fde68a; margin: 0 0 0.6rem; font-weight: 600; }
 .products.locked button { opacity: 0.45; }
-.catalog-side.choosing .categories,
-.catalog-side.choosing .products,
-.catalog-side.choosing .builder { display: none; }
+.catalog-side.choosing .menu-zone { display: none; }
 .table-now {
   display: grid;
   gap: 0.1rem;
@@ -259,7 +257,76 @@ button.less {
 .now-total { font-weight: 700; font-size: 1.15rem; white-space: nowrap; }
 .now-meta { display: flex; flex-wrap: wrap; gap: 0.35rem 0.8rem; color: #d6d3d1; font-size: 0.88rem; }
 .now-op { font-size: 0.82rem; color: #bef264; }
+.now-history { font-size: 0.78rem; color: #fcd34d; }
+.now-tile .back { min-height: 2.6rem; font-size: 0.9rem; }
 .empty { color: #a8a29e; }
 .row { display: flex; justify-content: space-between; gap: 1rem; margin: 0.35rem 0; align-items: center; }
 .total { font-size: 1.8rem; font-weight: 700; }
 .error { color: #fecaca; }
+
+.catalog-side { display: grid; gap: 0.8rem; align-content: start; }
+.zone {
+  border-radius: 1rem;
+  padding: 0.75rem;
+  border: 1px solid #3a342e;
+}
+.tables-zone { background: #1d2a33; border-color: #2f4656; }
+.menu-zone { background: #1a1714; }
+.zone-head { display: flex; align-items: baseline; gap: 0.6rem; margin-bottom: 0.6rem; }
+.zone-head h2 { margin: 0; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.08em; color: #d6d3d1; }
+.zone-head span { font-size: 0.8rem; color: #93a8b8; }
+.tables-zone .open-bills button {
+  display: grid;
+  justify-items: start;
+  gap: 0.05rem;
+  min-height: 3.6rem;
+  padding: 0.4rem 0.8rem;
+  background: #0f1a21;
+  border: 1px solid #47677c;
+  color: #eef6fb;
+  text-align: left;
+}
+.tables-zone .open-bills button strong { font-size: 1rem; }
+.tables-zone .open-bills button span { font-size: 0.85rem; color: #c7d9e5; }
+.tables-zone .open-bills button small { font-size: 0.72rem; color: #93a8b8; }
+.tables-zone .open-bills button.active { background: #eef6fb; color: #0f1a21; border-color: #eef6fb; }
+.tables-zone .open-bills button.active span,
+.tables-zone .open-bills button.active small { color: #1d2a33; }
+.tables-zone .open-bills button.add-table { place-items: center; border-style: dashed; border-color: #e8a54b; background: transparent; color: #e8a54b; }
+.modal { display: none; }
+.modal.open {
+  display: grid;
+  place-items: center;
+  position: fixed;
+  inset: 0;
+  background: rgb(10 9 8 / 0.72);
+  z-index: 20;
+  padding: 1rem;
+}
+.modal-box {
+  width: min(26rem, 100%);
+  display: grid;
+  gap: 0.8rem;
+  background: #241f1b;
+  border: 1px solid #e8a54b;
+  border-radius: 1.1rem;
+  padding: 1.2rem;
+}
+.modal-box h2 { margin: 0; font-size: 1.35rem; text-transform: none; letter-spacing: 0; }
+.modal-actions { display: grid; grid-template-columns: 1fr 1.4fr; gap: 0.6rem; }
+.modal-actions button { min-height: 3.6rem; }
+.modal-error { color: #fecaca; min-height: 1em; margin: 0; }
+.day-panel:empty { display: none; }
+.day-panel { display: grid; gap: 0.5rem; margin-top: 0.8rem; border-top: 1px solid #4a433c; padding-top: 0.8rem; }
+.day-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
+.day-stat { display: grid; gap: 0.1rem; background: #141210; border-radius: 0.75rem; padding: 0.6rem; }
+.day-stat strong { font-size: 1.3rem; }
+.day-stat small, .day-bill small { color: #a8a29e; }
+.day-title { margin: 0.4rem 0 0; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.06em; color: #d6d3d1; }
+.day-bill { display: grid; gap: 0.3rem; background: #141210; border-radius: 0.75rem; padding: 0.6rem; }
+.day-bill-top { display: flex; justify-content: space-between; gap: 0.5rem; }
+.day-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.day-actions button { min-height: 2.6rem; font-size: 0.9rem; }
+.day-op { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.4rem; width: 100%; }
+.day-op input { min-height: 2.6rem; }
+.day-locked { font-size: 0.8rem; }

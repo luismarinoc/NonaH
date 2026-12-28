@@ -18,9 +18,16 @@ async function api(method, path, body) {
       "Branch was not created": "Esa sucursal ya existe.",
       "Product was not created": "Ese producto ya existe.",
       "Username is not available": "Ese usuario ya existe.",
+      "Ask an administrator to reopen this bill": "Pasaron más de 10 minutos. Pedile al administrador que la reabra.",
+      "That number is not stored": "Ese número no se guarda. Escribí solo el número de operación de la máquina.",
+      "This bill already has an operation number": "Esta mesa ya tiene número de operación.",
+      "Write the operation number": "Escribí el número de operación.",
     };
     const error = new Error(known[raw] || raw);
     error.code = data.error?.code;
+    if (error.code === "SESSION_REVOKED" && !path.startsWith("/api/v1/auth/")) {
+      loginScreen("Tu sesión se cerró en este equipo, probablemente porque este usuario entró en otro. Entrá de nuevo.");
+    }
     throw error;
   }
   return data;
@@ -91,7 +98,7 @@ async function start() {
   }
 }
 
-function loginScreen() {
+function loginScreen(notice) {
   screen("Entrar", `
     <form id="login" class="stack">
       <label>Usuario<input name="username" autocomplete="username" required></label>
@@ -99,6 +106,7 @@ function loginScreen() {
       <p class="error"></p>
       <button class="primary" type="submit">Entrar</button>
     </form>`);
+  if (typeof notice === "string") document.querySelector("#login .error").textContent = notice;
   document.querySelector("#login").onsubmit = async (event) => {
     event.preventDefault();
     const form = new FormData(event.target);
@@ -483,6 +491,29 @@ function setupScreen() {
         if (status === "closed") {
           tile.append(el("span", "now-op", bill.operation_number ? "Op. " + bill.operation_number : "Sin nº de operación"));
         }
+        for (const entry of bill.history || []) {
+          const before = entry.operation_number ? "tenía Op. " + entry.operation_number : "sin nº de operación";
+          tile.append(el("span", "now-history", "Reabierta " + (entry.reopened_at || "") + " por " + entry.reopened_by + " · " + before));
+        }
+        if (status === "closed") {
+          const reopen = el("button", "back", "Reabrir mesa");
+          reopen.type = "button";
+          let armed = false;
+          reopen.onclick = async () => {
+            if (!armed) {
+              armed = true;
+              reopen.textContent = "¿Seguro? Sale del total del día";
+              return;
+            }
+            try {
+              await api("POST", "/api/v1/bills/" + bill.id + "/reopen", {});
+              await dayScreen();
+            } catch (error) {
+              showError(error);
+            }
+          };
+          tile.append(reopen);
+        }
         grid.append(tile);
       }
       section.append(grid);
@@ -528,16 +559,22 @@ async function floor() {
   screen("Cuenta", `
     <div class="sell">
       <div class="catalog-side">
-        <div class="open-bills" id="open-bills"></div>
-        <form class="new-table" id="new-table-form">
-          <input id="table" maxlength="40" autocomplete="off" placeholder="Nombre de la mesa, ej. Mesa 5">
-          <button class="primary" type="submit">Abrir mesa</button>
-          <button type="button" id="new-table-cancel">Cancelar</button>
-        </form>
-        <p class="flash" id="flash"></p>
-        <div class="categories" id="categories"></div>
-        <div class="builder" id="builder" hidden></div>
-        <div class="products" id="products"></div>
+        <section class="zone tables-zone">
+          <header class="zone-head"><h2>Mesas</h2><span>por orden de llegada</span></header>
+          <div class="open-bills" id="open-bills"></div>
+          <form class="new-table" id="new-table-form">
+            <input id="table" maxlength="40" autocomplete="off" placeholder="Nombre de la mesa, ej. Mesa 5">
+            <button class="primary" type="submit">Abrir mesa</button>
+            <button type="button" id="new-table-cancel">Cancelar</button>
+          </form>
+          <p class="flash" id="flash"></p>
+        </section>
+        <section class="zone menu-zone">
+          <header class="zone-head"><h2>Carta</h2></header>
+          <div class="categories" id="categories"></div>
+          <div class="builder" id="builder"></div>
+          <div class="products" id="products"></div>
+        </section>
       </div>
       <section class="ticket">
         <div class="table-now" id="table-now">
@@ -548,14 +585,25 @@ async function floor() {
         <p class="total" id="total"></p>
         <button class="primary" id="close" type="button">Cerrar cuenta</button>
         <label class="quiet-field">Nota extra<input id="line-note" maxlength="80" autocomplete="off" placeholder="Opcional"></label>
-        <label class="quiet-field">Nº operación<input id="operation" inputmode="numeric" autocomplete="off"></label>
         <div class="quiet">
           <button id="cancel" type="button">Anular mesa</button>
           <button id="day" type="button">Día</button>
         </div>
         <p class="error"></p>
-        <p id="day-total"></p>
+        <div id="day-total" class="day-panel"></div>
       </section>
+    </div>
+    <div class="modal" id="close-modal" role="dialog" aria-modal="true" aria-labelledby="close-title">
+      <div class="modal-box">
+        <h2 id="close-title"></h2>
+        <p class="total" id="close-amount"></p>
+        <label>Nº de operación (opcional)<input id="operation" inputmode="numeric" maxlength="20" autocomplete="off" placeholder="El de la máquina, si lo tenés"></label>
+        <p class="modal-error" id="close-error"></p>
+        <div class="modal-actions">
+          <button type="button" id="close-back">Volver</button>
+          <button class="primary" type="button" id="close-ok">OK, cerrar</button>
+        </div>
+      </div>
     </div>`, {
     panelClass: "selling",
     back: async () => {
@@ -774,6 +822,7 @@ async function floor() {
     document.querySelector(".catalog-side").classList.toggle("choosing", show);
     if (show) {
       closeBuilder();
+      hideDay();
       bill = { status: "none", lines: [], total: 0 };
       renderBill();
       flash("Escribí el nombre y tocá Abrir mesa, o elegí una mesa de arriba.");
@@ -795,6 +844,12 @@ async function floor() {
     }
   }, 5000);
   let openTables = [];
+  function waitLabel(minutes) {
+    const value = Number(minutes) || 0;
+    if (value < 1) return "recién llegó";
+    if (value < 60) return value + " min";
+    return Math.floor(value / 60) + " h " + (value % 60) + " min";
+  }
   async function renderOpen() {
     openTables = await api("GET", "/api/v1/bills/open");
     const list = document.querySelector("#open-bills");
@@ -808,13 +863,20 @@ async function floor() {
     for (const item of openTables) {
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = (item.table_label || "Mesa") + " · " + money(item.total);
+      const chipName = document.createElement("strong");
+      chipName.textContent = item.table_label || "Mesa";
+      const chipTotal = document.createElement("span");
+      chipTotal.textContent = money(item.total);
+      const chipWait = document.createElement("small");
+      chipWait.textContent = waitLabel(item.minutes_open);
+      button.append(chipName, chipTotal, chipWait);
       if (hasTable() && item.id === bill.id) button.classList.add("active");
       button.onclick = async () => {
         try {
           closeBuilder();
           bill = await api("GET", "/api/v1/bills/" + item.id);
           showTableForm(false);
+          hideDay();
           renderBill();
           await renderOpen();
         } catch (error) {
@@ -855,21 +917,45 @@ async function floor() {
   };
   renderBill();
   await renderOpen();
-  document.querySelector("#close").onclick = async () => {
-    if (!bill.id || bill.status === "closed") return;
+  const closeModal = document.querySelector("#close-modal");
+  function hideClose() {
+    closeModal.classList.remove("open");
+    document.querySelector("#close-error").textContent = "";
+  }
+  document.querySelector("#close").onclick = () => {
+    if (!bill.id || bill.status === "closed" || !hasTable()) return;
+    closeBuilder();
+    document.querySelector("#close-title").textContent = "¿Cerrar " + (bill.table_label || "la mesa") + "?";
+    document.querySelector("#close-amount").textContent = money(bill.total || 0);
+    document.querySelector("#close-error").textContent = "";
+    const operation = document.querySelector("#operation");
+    operation.value = "";
+    closeModal.classList.add("open");
+    operation.focus();
+  };
+  document.querySelector("#close-back").onclick = hideClose;
+  closeModal.onclick = (event) => {
+    if (event.target === closeModal) hideClose();
+  };
+  document.querySelector("#close-ok").onclick = async () => {
+    const ok = document.querySelector("#close-ok");
     const operation = document.querySelector("#operation").value.trim();
+    ok.disabled = true;
     try {
       const closed = await api("POST", `/api/v1/bills/${bill.id}/close`, {
         operation_number: operation || null,
       });
-      document.querySelector("#operation").value = "";
       const label = bill.table_label || "Mesa";
+      hideClose();
       bill = { status: "none", lines: [], total: 0 };
       renderBill();
-      flash("Cuenta cerrada · " + label + " · " + money(closed.total) + ". Elegí la siguiente mesa.");
+      const reference = closed.operation_number ? " · Op. " + closed.operation_number : " · sin Nº de operación";
+      flash("Cuenta cerrada · " + label + " · " + money(closed.total) + reference + ". Elegí la siguiente mesa.");
       await renderOpen();
     } catch (error) {
-      showError(error);
+      document.querySelector("#close-error").textContent = error.message;
+    } finally {
+      ok.disabled = false;
     }
   };
   document.querySelector("#cancel").onclick = async () => {
@@ -885,38 +971,121 @@ async function floor() {
       showError(error);
     }
   };
-  document.querySelector("#day").onclick = async () => {
-    const report = await api("GET", "/api/v1/reports/day");
+  let dayOpen = false;
+  function hideDay() {
+    dayOpen = false;
+    document.querySelector("#day-total").replaceChildren();
+    document.querySelector("#day").textContent = "Día";
+  }
+  const node = (tag, className, text) => {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text !== undefined) element.textContent = text;
+    return element;
+  };
+  async function showDay() {
+    const [report, closed] = await Promise.all([
+      api("GET", "/api/v1/reports/day"),
+      api("GET", "/api/v1/bills/today"),
+    ]);
+    dayOpen = true;
+    document.querySelector("#day").textContent = "Ocultar día";
     const day = document.querySelector("#day-total");
     day.replaceChildren();
-    const summary = document.createElement("p");
-    summary.textContent = `${report.bill_count} cuentas · ${money(report.total)}`;
-    day.append(summary);
-    for (const line of report.lines || []) {
-      const row = document.createElement("p");
-      row.className = "row";
-      const label = document.createElement("span");
-      label.textContent = line.quantity + " " + line.name;
-      const value = document.createElement("span");
-      value.textContent = money(line.amount);
-      row.append(label, value);
+    const openTotal = openTables.reduce((sum, item) => sum + (item.total || 0), 0);
+    const stats = node("div", "day-stats");
+    const closedStat = node("div", "day-stat");
+    closedStat.append(node("span", "kpi-label", "Cerradas hoy"), node("strong", "", money(report.total)), node("small", "", report.bill_count + (report.bill_count === 1 ? " mesa" : " mesas")));
+    const openStat = node("div", "day-stat");
+    openStat.append(node("span", "kpi-label", "Abiertas"), node("strong", "", money(openTotal)), node("small", "", openTables.length + (openTables.length === 1 ? " mesa" : " mesas")));
+    stats.append(closedStat, openStat);
+    day.append(stats);
+
+    day.append(node("h3", "day-title", "Mesas cerradas"));
+    if (closed.length === 0) day.append(node("p", "empty", "Todavía no cerraste mesas hoy."));
+    for (const item of closed) {
+      const row = node("article", "day-bill");
+      const top = node("div", "day-bill-top");
+      top.append(node("strong", "", item.table_label || "Mesa"), node("span", "price", money(item.total)));
+      const meta = node("small", "", "cerró " + (item.closed_at || "") + " · " + item.items + (item.items === 1 ? " producto" : " productos"));
+      row.append(top, meta);
+      const actions = node("div", "day-actions");
+      if (item.operation_number) {
+        actions.append(node("span", "now-op", "Op. " + item.operation_number));
+      } else {
+        const add = node("button", "", "Agregar Nº de operación");
+        add.type = "button";
+        add.onclick = () => {
+          const form = node("form", "day-op");
+          const input = document.createElement("input");
+          input.inputMode = "numeric";
+          input.maxLength = 20;
+          input.placeholder = "Nº de operación";
+          const save = node("button", "primary", "Guardar");
+          save.type = "submit";
+          const message = node("small", "modal-error");
+          form.append(input, save, message);
+          form.onsubmit = async (event) => {
+            event.preventDefault();
+            try {
+              await api("POST", "/api/v1/bills/" + item.id + "/operation", { operation_number: input.value });
+              await showDay();
+            } catch (error) {
+              message.textContent = error.message;
+            }
+          };
+          actions.replaceChildren(form);
+          input.focus();
+        };
+        actions.append(add);
+      }
+      if (item.can_reopen) {
+        const reopen = node("button", "", "Reabrir");
+        reopen.type = "button";
+        let armed = false;
+        reopen.onclick = async () => {
+          if (!armed) {
+            armed = true;
+            reopen.textContent = "¿Seguro? Tocá de nuevo";
+            return;
+          }
+          try {
+            await api("POST", "/api/v1/bills/" + item.id + "/reopen", {});
+            bill = await api("GET", "/api/v1/bills/" + item.id);
+            hideDay();
+            renderBill();
+            await renderOpen();
+            flash((item.table_label || "Mesa") + " reabierta. Al cerrarla, anotá el nuevo Nº de operación.");
+          } catch (error) {
+            showError(error);
+          }
+        };
+        actions.append(reopen);
+      } else {
+        actions.append(node("small", "day-locked", "Para reabrirla, pedíselo al administrador"));
+      }
+      row.append(actions);
       day.append(row);
     }
-    const closed = await api("GET", "/api/v1/bills/today");
-    for (const item of closed) {
-      const row = document.createElement("p");
-      row.className = "row";
-      const label = document.createElement("span");
-      label.textContent = (item.table_label || "Mesa") + " · " + money(item.total);
-      const undo = document.createElement("button");
-      undo.type = "button";
-      undo.textContent = "Anular";
-      undo.onclick = async () => {
-        await api("POST", "/api/v1/bills/" + item.id + "/cancel", {});
-        document.querySelector("#day").click();
-      };
-      row.append(label, undo);
+
+    day.append(node("h3", "day-title", "Productos vendidos"));
+    const sold = [...(report.lines || [])].sort((left, right) => right.quantity - left.quantity || left.name.localeCompare(right.name));
+    if (sold.length === 0) day.append(node("p", "empty", "Todavía no hay ventas cerradas."));
+    for (const line of sold) {
+      const row = node("p", "row");
+      row.append(node("span", "", line.quantity + " × " + line.name), node("span", "price", money(line.amount)));
       day.append(row);
+    }
+  }
+  document.querySelector("#day").onclick = async () => {
+    if (dayOpen) {
+      hideDay();
+      return;
+    }
+    try {
+      await showDay();
+    } catch (error) {
+      showError(error);
     }
   };
 }
