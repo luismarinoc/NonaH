@@ -807,3 +807,166 @@ async fn another_company_cannot_see_the_bill_or_the_day() {
     assert_eq!(report["total"], json!(0));
     assert_eq!(report["bill_count"], json!(0));
 }
+
+async fn open_with_line(app: &axum::Router, waiter: &str, product: &str, table: &str) -> String {
+    let (opened, bill) = call(app, "POST", "/api/v1/bills", Some(waiter), Some(json!({"table_label": table}))).await;
+    assert_eq!(opened, StatusCode::CREATED, "{bill}");
+    let id = bill["id"].as_str().unwrap().to_string();
+    let (line, body) = call(
+        app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines"),
+        Some(waiter),
+        Some(json!({"product_id": product, "quantity": 1})),
+    )
+    .await;
+    assert_eq!(line, StatusCode::OK, "{body}");
+    id
+}
+
+async fn age_closing(bill: &str, minutes: i32) {
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    let pool = PgPoolOptions::new().max_connections(1).connect(&url).await.expect("connect");
+    sqlx::query("UPDATE bills SET closed_at = now() - make_interval(mins => $2) WHERE id = $1::uuid")
+        .bind(bill)
+        .bind(minutes)
+        .execute(&pool)
+        .await
+        .expect("age closing");
+}
+
+#[tokio::test]
+async fn a_waiter_reopens_within_ten_minutes_then_only_the_admin_and_old_codes_stay_as_history() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let other = waiter(&app, &admin, &company, &branch, "otro").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let id = open_with_line(&app, &waiter, &burger, "Mesa 1").await;
+    let reopen = format!("/api/v1/bills/{id}/reopen");
+    let close = format!("/api/v1/bills/{id}/close");
+
+    let (status, error) = call(&app, "POST", &reopen, Some(&admin), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(code(&error), Some("BILL_NOT_CLOSED"));
+
+    let (closed, _) = call(&app, "POST", &close, Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
+    assert_eq!(closed, StatusCode::OK);
+    let (hidden, _) = call(&app, "POST", &reopen, Some(&other), Some(json!({}))).await;
+    assert_eq!(hidden, StatusCode::NOT_FOUND);
+    let (reopened, body) = call(&app, "POST", &reopen, Some(&waiter), Some(json!({}))).await;
+    assert_eq!(reopened, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "open");
+    let (_, bill) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&waiter), None).await;
+    assert_eq!(bill["status"], "open");
+    assert_eq!(bill["operation_number"], Value::Null);
+    let (_, report) = call(&app, "GET", "/api/v1/reports/day", Some(&waiter), None).await;
+    assert_eq!(report["total"], json!(0));
+    assert_eq!(report["bill_count"], json!(0));
+
+    let (closed, _) = call(&app, "POST", &close, Some(&waiter), Some(json!({"operation_number": "5512"}))).await;
+    assert_eq!(closed, StatusCode::OK);
+    age_closing(&id, 11).await;
+    let (late, error) = call(&app, "POST", &reopen, Some(&waiter), Some(json!({}))).await;
+    assert_eq!(late, StatusCode::FORBIDDEN, "{error}");
+    assert_eq!(code(&error), Some("REOPEN_WINDOW_EXPIRED"));
+    let (_, still) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&waiter), None).await;
+    assert_eq!(still["status"], "closed");
+    assert_eq!(still["operation_number"], "5512");
+    let (_, report) = call(&app, "GET", "/api/v1/reports/day", Some(&waiter), None).await;
+    assert_eq!(report["total"], json!(3500));
+
+    let (reopened, body) = call(&app, "POST", &reopen, Some(&admin), Some(json!({}))).await;
+    assert_eq!(reopened, StatusCode::OK, "{body}");
+    let (_, report) = call(&app, "GET", "/api/v1/reports/day", Some(&waiter), None).await;
+    assert_eq!(report["total"], json!(0));
+    let (closed, _) = call(&app, "POST", &close, Some(&waiter), Some(json!({}))).await;
+    assert_eq!(closed, StatusCode::OK);
+
+    let (_, day) = call(&app, "GET", &format!("/api/v1/branches/{branch}/day"), Some(&admin), None).await;
+    let entry = day["bills"].as_array().unwrap().iter().find(|bill| bill["id"] == id.as_str()).unwrap().clone();
+    assert_eq!(entry["status"], "closed");
+    assert_eq!(entry["operation_number"], Value::Null);
+    let history = entry["history"].as_array().unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0]["operation_number"], "4821");
+    assert_eq!(history[0]["reopened_by"], "garzon");
+    assert_eq!(history[1]["operation_number"], "5512");
+    assert_eq!(history[1]["reopened_by"], "admin");
+    assert_eq!(day["total"], json!(3500));
+
+    let (cancelled, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/cancel"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(cancelled, StatusCode::OK);
+    let (status, error) = call(&app, "POST", &reopen, Some(&admin), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(code(&error), Some("BILL_NOT_CLOSED"));
+}
+
+#[tokio::test]
+async fn a_bill_closed_without_a_number_gets_it_later_only_once() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let other = waiter(&app, &admin, &company, &branch, "otro").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let id = open_with_line(&app, &waiter, &burger, "Mesa 1").await;
+    let set = format!("/api/v1/bills/{id}/operation");
+
+    let (status, error) = call(&app, "POST", &set, Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(code(&error), Some("BILL_NOT_CLOSED"));
+
+    let (closed, body) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(closed, StatusCode::OK, "{body}");
+    assert_eq!(body["operation_number"], Value::Null);
+
+    let (hidden, _) = call(&app, "POST", &set, Some(&other), Some(json!({"operation_number": "4821"}))).await;
+    assert_eq!(hidden, StatusCode::NOT_FOUND);
+    let (rejected, error) = call(&app, "POST", &set, Some(&waiter), Some(json!({"operation_number": "4111 1111 1111 1111"}))).await;
+    assert_eq!(rejected, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(code(&error), Some("CARD_DATA_REJECTED"));
+    let (empty, error) = call(&app, "POST", &set, Some(&waiter), Some(json!({"operation_number": "  "}))).await;
+    assert_eq!(empty, StatusCode::UNPROCESSABLE_ENTITY, "{error}");
+    assert_eq!(code(&error), Some("OPERATION_NUMBER_EMPTY"));
+    let (_, still) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&waiter), None).await;
+    assert_eq!(still["operation_number"], Value::Null);
+
+    let (saved, body) = call(&app, "POST", &set, Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
+    assert_eq!(saved, StatusCode::OK, "{body}");
+    assert_eq!(body["operation_number"], "4821");
+    assert_eq!(body["status"], "closed");
+
+    let (again, error) = call(&app, "POST", &set, Some(&waiter), Some(json!({"operation_number": "9999"}))).await;
+    assert_eq!(again, StatusCode::CONFLICT, "{error}");
+    assert_eq!(code(&error), Some("OPERATION_NUMBER_SET"));
+    let (_, still) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&waiter), None).await;
+    assert_eq!(still["operation_number"], "4821");
+    let (_, report) = call(&app, "GET", "/api/v1/reports/day", Some(&waiter), None).await;
+    assert_eq!(report["total"], json!(3500));
+    assert_eq!(report["bill_count"], json!(1));
+}
+
+#[tokio::test]
+async fn open_tables_come_in_arrival_order_with_the_counter_first() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    for table in ["Mesa 2", "mostrador ", "Mesa 1", "LuisMostrador"] {
+        let (opened, body) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": table}))).await;
+        assert_eq!(opened, StatusCode::CREATED, "{body}");
+    }
+    let (status, open) = call(&app, "GET", "/api/v1/bills/open", Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{open}");
+    let labels: Vec<&str> = open.as_array().unwrap().iter().map(|bill| bill["table_label"].as_str().unwrap()).collect();
+    assert_eq!(labels, vec!["mostrador", "Mesa 2", "Mesa 1", "LuisMostrador"]);
+    assert!(open.as_array().unwrap().iter().all(|bill| bill["minutes_open"] == json!(0)));
+}

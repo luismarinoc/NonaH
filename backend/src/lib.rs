@@ -70,7 +70,7 @@ pub async fn bootstrap_admin(
 
 pub async fn reset_database(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "TRUNCATE bill_lines, bills, branch_prices, products, audit_events, login_attempts,
+        "TRUNCATE bill_reopenings, bill_lines, bills, branch_prices, products, audit_events, login_attempts,
          cash_sessions, sessions, user_operational_contexts, user_branches, company_memberships,
          branches, companies, users RESTART IDENTITY CASCADE",
     )
@@ -111,6 +111,8 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/bills/{id}/lines/remove", post(remove_line))
         .route("/api/v1/bills/{id}/close", post(close_bill))
         .route("/api/v1/bills/{id}/cancel", post(cancel_bill))
+        .route("/api/v1/bills/{id}/reopen", post(reopen_bill))
+        .route("/api/v1/bills/{id}/operation", post(set_operation_number))
         .route("/api/v1/reports/day", get(day_report))
         .route("/api/v1/me", get(me))
         .route("/api/v1/me/branches", get(my_branches))
@@ -435,6 +437,36 @@ async fn branch_day(
     let Ok(bills) = bills else {
         return internal();
     };
+    let reopenings = sqlx::query_as::<_, (Uuid, Option<String>, String, Option<String>, Option<String>)>(
+        "SELECT r.bill_id, r.previous_operation_number, u.username,
+                to_char(r.previous_closed_at AT TIME ZONE br.timezone, 'HH24:MI'),
+                to_char(r.reopened_at AT TIME ZONE br.timezone, 'HH24:MI')
+         FROM bill_reopenings r
+         JOIN bills b ON b.id = r.bill_id
+         JOIN branches br ON br.id = b.branch_id
+         JOIN users u ON u.id = r.reopened_by
+         WHERE b.company_id = $1 AND b.branch_id = $2
+         ORDER BY r.reopened_at, r.id",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(reopenings) = reopenings else {
+        return internal();
+    };
+    let history = |bill_id: Uuid| {
+        reopenings
+            .iter()
+            .filter(|entry| entry.0 == bill_id)
+            .map(|(_, number, by, closed_at, reopened_at)| json!({
+                "operation_number": number,
+                "reopened_by": by,
+                "closed_at": closed_at,
+                "reopened_at": reopened_at
+            }))
+            .collect::<Vec<_>>()
+    };
     let total: i64 = rows.iter().map(|line| line.amount).sum();
     let count = |status: &str| bills.iter().filter(|bill| bill.status == status).count();
     let open_total: i64 = bills.iter().filter(|bill| bill.status == "open").map(|bill| bill.total).sum();
@@ -458,7 +490,8 @@ async fn branch_day(
             "opened_at": bill.opened_at,
             "closed_at": bill.closed_at,
             "items": bill.items,
-            "total": bill.total
+            "total": bill.total,
+            "history": history(bill.id)
         })).collect::<Vec<_>>()
     }))
     .into_response()
@@ -1594,6 +1627,147 @@ async fn close_bill(
     bill_summary(&state, bill_id, operation_number).await
 }
 
+/// The waiter who closed a bill may reopen it for `WAITER_REOPEN_MINUTES`;
+/// after that only an administrator can. The closing data moves to
+/// `bill_reopenings` and the bill leaves the day total until it closes again.
+const WAITER_REOPEN_MINUTES: i32 = 10;
+
+/// A bill closed without its terminal reference can receive it once. Changing
+/// a stored reference needs a reopen, so it leaves a trace.
+async fn set_operation_number(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bill_id): Path<Uuid>,
+    body: Option<Json<CloseBody>>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let scope = if actor.is_platform_admin {
+        None
+    } else {
+        let Some(context) = live_context(&state, &actor).await else {
+            return revoked();
+        };
+        Some(context)
+    };
+    let current = sqlx::query_as::<_, (String, Option<String>, Uuid, Uuid, Uuid)>(
+        "SELECT status, operation_number, company_id, branch_id, created_by FROM bills WHERE id = $1",
+    )
+    .bind(bill_id)
+    .fetch_optional(&state.pool)
+    .await;
+    let Ok(Some((status, stored, company_id, branch_id, created_by))) = current else {
+        return not_found();
+    };
+    if let Some((actor_company, actor_branch)) = scope {
+        if company_id != actor_company || branch_id != actor_branch || created_by != actor.user_id {
+            return not_found();
+        }
+    }
+    let requested = body.as_ref().and_then(|Json(body)| body.operation_number.clone());
+    let number = match reference_number(requested.as_deref()) {
+        Ok(Some(value)) => value,
+        Ok(None) => {
+            return error_response(StatusCode::UNPROCESSABLE_ENTITY, "OPERATION_NUMBER_EMPTY", "Write the operation number");
+        }
+        Err(()) => {
+            return error_response(StatusCode::BAD_REQUEST, "CARD_DATA_REJECTED", "That number is not stored");
+        }
+    };
+    if status != "closed" {
+        return error_response(StatusCode::CONFLICT, "BILL_NOT_CLOSED", "Close the bill before adding its operation number");
+    }
+    if stored.is_some() {
+        return error_response(StatusCode::CONFLICT, "OPERATION_NUMBER_SET", "This bill already has an operation number");
+    }
+    let updated = sqlx::query(
+        "UPDATE bills SET operation_number = $2 WHERE id = $1 AND status = 'closed' AND operation_number IS NULL",
+    )
+    .bind(bill_id)
+    .bind(&number)
+    .execute(&state.pool)
+    .await;
+    match updated {
+        Ok(result) if result.rows_affected() == 1 => bill_summary(&state, bill_id, Some(number)).await,
+        Ok(_) => error_response(StatusCode::CONFLICT, "OPERATION_NUMBER_SET", "This bill already has an operation number"),
+        Err(_) => internal(),
+    }
+}
+
+async fn reopen_bill(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bill_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let waiter_scope = if actor.is_platform_admin {
+        None
+    } else {
+        let Some(context) = live_context(&state, &actor).await else {
+            return revoked();
+        };
+        Some(context)
+    };
+    let Ok(mut tx) = state.pool.begin().await else {
+        return internal();
+    };
+    let current = sqlx::query_as::<_, (String, Option<String>, Uuid, Uuid, Uuid, bool)>(
+        "SELECT status, operation_number, company_id, branch_id, created_by,
+                COALESCE(closed_at > now() - make_interval(mins => $2), false)
+         FROM bills WHERE id = $1 FOR UPDATE",
+    )
+    .bind(bill_id)
+    .bind(WAITER_REOPEN_MINUTES)
+    .fetch_optional(&mut *tx)
+    .await;
+    let Ok(Some((status, operation_number, company_id, branch_id, created_by, recent))) = current else {
+        return not_found();
+    };
+    if let Some((actor_company, actor_branch)) = waiter_scope {
+        if company_id != actor_company || branch_id != actor_branch || created_by != actor.user_id {
+            return not_found();
+        }
+    }
+    if status != "closed" {
+        return error_response(StatusCode::CONFLICT, "BILL_NOT_CLOSED", "Only a closed bill can be reopened");
+    }
+    if waiter_scope.is_some() && !recent {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "REOPEN_WINDOW_EXPIRED",
+            "Ask an administrator to reopen this bill",
+        );
+    }
+    let recorded = sqlx::query(
+        "INSERT INTO bill_reopenings (id, bill_id, reopened_by, previous_operation_number, previous_closed_at)
+         SELECT $1, id, $2, operation_number, closed_at FROM bills WHERE id = $3",
+    )
+    .bind(Uuid::new_v4())
+    .bind(actor.user_id)
+    .bind(bill_id)
+    .execute(&mut *tx)
+    .await;
+    let reopened = sqlx::query(
+        "UPDATE bills SET status = 'open', closed_at = NULL, operation_number = NULL
+         WHERE id = $1 AND status = 'closed'",
+    )
+    .bind(bill_id)
+    .execute(&mut *tx)
+    .await;
+    if recorded.is_err() || reopened.is_err() || tx.commit().await.is_err() {
+        return internal();
+    }
+    Json(json!({
+        "id": bill_id,
+        "status": "open",
+        "previous_operation_number": operation_number
+    }))
+    .into_response()
+}
+
 async fn cancel_bill(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1888,12 +2062,13 @@ async fn open_bills(State(state): State<AppState>, headers: HeaderMap) -> Respon
         return revoked();
     };
     let rows = sqlx::query_as::<_, OpenBill>(
-        "SELECT b.id, b.table_label, COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total
+        "SELECT b.id, b.table_label, COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total,
+                floor(extract(epoch FROM now() - b.created_at) / 60)::int AS minutes_open
          FROM bills b
          LEFT JOIN bill_lines bl ON bl.bill_id = b.id
          WHERE b.company_id = $1 AND b.branch_id = $2 AND b.created_by = $3 AND b.status = 'open'
          GROUP BY b.id
-         ORDER BY b.created_at",
+         ORDER BY (lower(btrim(COALESCE(b.table_label, ''))) = 'mostrador') DESC, b.created_at, b.id",
     )
     .bind(company_id)
     .bind(branch_id)
@@ -1906,7 +2081,8 @@ async fn open_bills(State(state): State<AppState>, headers: HeaderMap) -> Respon
     Json(json!(rows.iter().map(|row| json!({
         "id": row.id,
         "table_label": row.table_label,
-        "total": row.total
+        "total": row.total,
+        "minutes_open": row.minutes_open
     })).collect::<Vec<_>>()))
     .into_response()
 }
@@ -1916,6 +2092,7 @@ struct OpenBill {
     id: Uuid,
     table_label: Option<String>,
     total: i64,
+    minutes_open: i32,
 }
 
 async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap) -> Response {
