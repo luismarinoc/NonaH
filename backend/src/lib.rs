@@ -1,0 +1,1047 @@
+mod password;
+
+use axum::middleware::{self, Next};
+use axum::response::IntoResponse;
+use axum::response::Response;
+use axum::{
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, Request, StatusCode},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use password::{dummy_hash, hash_password, password_acceptable, verify_password};
+
+#[derive(Clone)]
+pub struct Config {
+    pub app_env: String,
+    pub app_url: String,
+    pub session_secret: String,
+    pub login_max_attempts: i64,
+    pub login_window_seconds: i64,
+}
+
+#[derive(Clone)]
+struct AppState {
+    pool: PgPool,
+    config: Config,
+}
+
+pub fn test_config() -> Config {
+    Config {
+        app_env: "local".to_string(),
+        app_url: "http://127.0.0.1:8080".to_string(),
+        session_secret: "test-session-secret-at-least-32-characters".to_string(),
+        login_max_attempts: 5,
+        login_window_seconds: 900,
+    }
+}
+
+pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
+    sqlx::migrate!("./migrations").run(pool).await
+}
+
+pub async fn bootstrap_admin(
+    pool: &PgPool,
+    username: &str,
+    password: &str,
+    platform_admin: bool,
+) -> Result<(), sqlx::Error> {
+    let hash = hash_password(password).expect("password hash");
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, must_change_password, is_platform_admin)
+         VALUES ($1, $2, $3, true, $4)
+         ON CONFLICT (username) DO NOTHING",
+    )
+    .bind(Uuid::new_v4())
+    .bind(username.to_lowercase())
+    .bind(hash)
+    .bind(platform_admin)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn reset_database(pool: &PgPool) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "TRUNCATE audit_events, login_attempts, cash_sessions, sessions, user_operational_contexts,
+         user_branches, company_memberships, branches, companies, users RESTART IDENTITY CASCADE",
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub fn router(pool: PgPool, config: Config) -> Router {
+    let state = AppState { pool, config };
+    Router::new()
+        .route("/health", get(health))
+        .route("/api/v1/auth/login", post(login))
+        .route("/api/v1/auth/change-password", post(change_password))
+        .route("/api/v1/companies", post(create_company).get(list_companies))
+        .route("/api/v1/companies/{id}", get(get_company))
+        .route("/api/v1/companies/{id}/branches", post(create_branch))
+        .route("/api/v1/users", post(create_user).get(find_user))
+        .route("/api/v1/memberships", post(create_membership))
+        .route("/api/v1/assignments", post(create_assignment).get(find_assignment))
+        .route("/api/v1/assignments/{id}/revoke", post(revoke_assignment))
+        .route("/api/v1/me/active-branch", post(activate_branch))
+        .route("/api/v1/cash-sessions/open", post(open_cash))
+        .route("/api/v1/operations/ping", post(ping))
+        .layer(middleware::from_fn(require_csrf))
+        .with_state(state)
+}
+
+async fn require_csrf(request: Request<axum::body::Body>, next: Next) -> Response {
+    if request.method() == axum::http::Method::POST
+        && request.headers().get("x-nonah-request").is_none()
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "CSRF_REQUIRED",
+            "Missing request header",
+        );
+    }
+    next.run(request).await
+}
+
+async fn health(State(state): State<AppState>) -> Json<Value> {
+    Json(json!({ "status": "ok", "env": state.config.app_env }))
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    username: String,
+    password: String,
+}
+
+async fn login(State(state): State<AppState>, Json(body): Json<LoginBody>) -> Response {
+    let username = body.username.trim().to_lowercase();
+    let correlation = Uuid::new_v4();
+    if username.is_empty() || !password_acceptable(&body.password) {
+        let _ = verify_password(&body.password, dummy_hash());
+        return credentials();
+    }
+
+    let user = sqlx::query_as::<_, UserRow>(
+        "SELECT id, username, password_hash, status, must_change_password
+         FROM users WHERE username = $1",
+    )
+    .bind(&username)
+    .fetch_optional(&state.pool)
+    .await;
+
+    let user = match user {
+        Ok(user) => user,
+        Err(_) => return internal(),
+    };
+
+    let attempts = recent_attempts(&state, &username).await.unwrap_or(0);
+    let locked = attempts >= state.config.login_max_attempts;
+    let matches = match &user {
+        Some(user) => verify_password(&body.password, &user.password_hash),
+        None => verify_password(&body.password, dummy_hash()),
+    };
+    let usable = user
+        .as_ref()
+        .is_some_and(|user| user.status == "active" && matches && !locked);
+
+    if !usable {
+        let _ = sqlx::query("INSERT INTO login_attempts (username) VALUES ($1)")
+            .bind(&username)
+            .execute(&state.pool)
+            .await;
+        let _ = audit(
+            &state.pool,
+            user.as_ref().map(|user| user.id),
+            None,
+            None,
+            "auth.login",
+            None,
+            None,
+            "denied",
+            Some(if locked { "locked" } else { "invalid" }),
+            correlation,
+        )
+        .await;
+        return credentials();
+    }
+
+    let user = user.expect("usable user");
+    let token = new_token();
+    let token_hash = token_hash(&state.config.session_secret, &token);
+    let session_id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        "INSERT INTO sessions (id, user_id, token_hash, expires_at)
+         VALUES ($1, $2, $3, now() + interval '12 hours')",
+    )
+    .bind(session_id)
+    .bind(user.id)
+    .bind(&token_hash)
+    .execute(&state.pool)
+    .await;
+    if inserted.is_err() {
+        return internal();
+    }
+    let _ = sqlx::query("DELETE FROM login_attempts WHERE username = $1")
+        .bind(&username)
+        .execute(&state.pool)
+        .await;
+    let _ = audit(
+        &state.pool,
+        Some(user.id),
+        None,
+        None,
+        "auth.login",
+        Some("session"),
+        Some(session_id),
+        "ok",
+        None,
+        correlation,
+    )
+    .await;
+
+    let mut response = Json(json!({
+        "username": user.username,
+        "must_change_password": user.must_change_password
+    }))
+    .into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        session_cookie(&token, &state.config).parse().unwrap(),
+    );
+    response
+}
+
+#[derive(Deserialize)]
+struct PasswordChange {
+    current_password: String,
+    new_password: String,
+}
+
+async fn change_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<PasswordChange>,
+) -> Response {
+    let Some(actor) = actor(&state, &headers).await else {
+        return revoked();
+    };
+    if !password_acceptable(&body.new_password) {
+        return error_response(StatusCode::BAD_REQUEST, "PASSWORD_TOO_SHORT", "Password is too short");
+    }
+    let row = sqlx::query_as::<_, (String,)>(
+        "SELECT password_hash FROM users WHERE id = $1 AND status = 'active'",
+    )
+    .bind(actor.user_id)
+    .fetch_optional(&state.pool)
+    .await;
+    let Ok(Some((hash,))) = row else {
+        return internal();
+    };
+    if !verify_password(&body.current_password, &hash) {
+        return credentials();
+    }
+    let new_hash = hash_password(&body.new_password).expect("hash");
+    let updated = sqlx::query(
+        "UPDATE users SET password_hash = $1, must_change_password = false WHERE id = $2",
+    )
+    .bind(new_hash)
+    .bind(actor.user_id)
+    .execute(&state.pool)
+    .await;
+    if updated.is_err() {
+        return internal();
+    }
+    Json(json!({ "changed": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct CompanyBody {
+    code: String,
+    name: String,
+}
+
+async fn create_company(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CompanyBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        "INSERT INTO companies (id, code, name) VALUES ($1, $2, $3)",
+    )
+    .bind(id)
+    .bind(body.code.trim())
+    .bind(body.name.trim())
+    .execute(&state.pool)
+    .await;
+    if inserted.is_err() {
+        return error_response(StatusCode::CONFLICT, "CONFLICT", "Company was not created");
+    }
+    created(json!({ "id": id, "code": body.code.trim(), "name": body.name.trim() }))
+}
+
+async fn list_companies(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    Json(json!([])).into_response()
+}
+
+async fn get_company(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let allowed = if actor.is_platform_admin {
+        true
+    } else {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(
+                SELECT 1 FROM company_memberships
+                WHERE user_id = $1 AND company_id = $2 AND status = 'active'
+             )",
+        )
+        .bind(actor.user_id)
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or(false)
+    };
+    if !allowed {
+        return not_found();
+    }
+    let row = sqlx::query_as::<_, CompanyRow>("SELECT id, code, name FROM companies WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await;
+    match row {
+        Ok(Some(company)) => Json(json!({
+            "id": company.id,
+            "code": company.code,
+            "name": company.name
+        }))
+        .into_response(),
+        _ => not_found(),
+    }
+}
+
+#[derive(Deserialize)]
+struct BranchBody {
+    code: String,
+    name: String,
+    timezone: Option<String>,
+}
+
+async fn create_branch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<BranchBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await {
+        return not_found();
+    }
+    let id = Uuid::new_v4();
+    let timezone = body
+        .timezone
+        .unwrap_or_else(|| "America/Santiago".to_string());
+    let inserted = sqlx::query(
+        "INSERT INTO branches (id, company_id, code, name, timezone) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(id)
+    .bind(company_id)
+    .bind(body.code.trim())
+    .bind(body.name.trim())
+    .bind(timezone)
+    .execute(&state.pool)
+    .await;
+    if inserted.is_err() {
+        return error_response(StatusCode::CONFLICT, "CONFLICT", "Branch was not created");
+    }
+    created(json!({ "id": id, "code": body.code.trim() }))
+}
+
+#[derive(Deserialize)]
+struct UserBody {
+    username: String,
+    temporary_password: String,
+}
+
+async fn create_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UserBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    if !password_acceptable(&body.temporary_password) {
+        return error_response(StatusCode::BAD_REQUEST, "PASSWORD_TOO_SHORT", "Password is too short");
+    }
+    let id = Uuid::new_v4();
+    let username = body.username.trim().to_lowercase();
+    let hash = hash_password(&body.temporary_password).expect("hash");
+    let inserted = sqlx::query(
+        "INSERT INTO users (id, username, password_hash, must_change_password, is_platform_admin)
+         VALUES ($1, $2, $3, true, false)",
+    )
+    .bind(id)
+    .bind(&username)
+    .bind(hash)
+    .execute(&state.pool)
+    .await;
+    if inserted.is_err() {
+        return error_response(StatusCode::CONFLICT, "USERNAME_TAKEN", "Username is not available");
+    }
+    created(json!({ "id": id, "username": username }))
+}
+
+#[derive(Deserialize)]
+struct UserLookup {
+    username: String,
+}
+
+async fn find_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<UserLookup>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    let row = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id, username FROM users WHERE username = $1",
+    )
+    .bind(query.username.trim().to_lowercase())
+    .fetch_optional(&state.pool)
+    .await;
+    match row {
+        Ok(Some((id, username))) => Json(json!({ "id": id, "username": username })).into_response(),
+        _ => not_found(),
+    }
+}
+
+#[derive(Deserialize)]
+struct MembershipBody {
+    user_id: Uuid,
+    company_id: Uuid,
+    role: String,
+}
+
+async fn create_membership(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<MembershipBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, body.company_id).await {
+        return forbidden();
+    }
+    if body.role != "member" && body.role != "company_admin" {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_ROLE", "Role is not valid");
+    }
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        "INSERT INTO company_memberships (id, user_id, company_id, role) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(id)
+    .bind(body.user_id)
+    .bind(body.company_id)
+    .bind(&body.role)
+    .execute(&state.pool)
+    .await;
+    if inserted.is_err() {
+        return error_response(StatusCode::CONFLICT, "CONFLICT", "Membership was not created");
+    }
+    created(json!({ "id": id }))
+}
+
+#[derive(Deserialize)]
+struct AssignmentBody {
+    user_id: Uuid,
+    branch_id: Uuid,
+    role: String,
+}
+
+async fn create_assignment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AssignmentBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let allowed = ["company_admin", "supervisor", "cashier", "waiter", "kitchen", "auditor"];
+    if !allowed.contains(&body.role.as_str()) {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_ROLE", "Role is not valid");
+    }
+    let branch = sqlx::query_as::<_, (Uuid,)>("SELECT company_id FROM branches WHERE id = $1 AND status = 'active'")
+        .bind(body.branch_id)
+        .fetch_optional(&state.pool)
+        .await;
+    let Ok(Some((company_id,))) = branch else {
+        return not_found();
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await {
+        return forbidden();
+    }
+    let member = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+            SELECT 1 FROM company_memberships
+            WHERE user_id = $1 AND company_id = $2 AND status = 'active'
+         )",
+    )
+    .bind(body.user_id)
+    .bind(company_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false);
+    if !member {
+        return error_response(StatusCode::CONFLICT, "MEMBERSHIP_REQUIRED", "User is not a member");
+    }
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        "INSERT INTO user_branches (id, user_id, company_id, branch_id, role)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(id)
+    .bind(body.user_id)
+    .bind(company_id)
+    .bind(body.branch_id)
+    .bind(&body.role)
+    .execute(&state.pool)
+    .await;
+    if inserted.is_err() {
+        return error_response(StatusCode::CONFLICT, "CONFLICT", "Assignment was not created");
+    }
+    created(json!({ "id": id }))
+}
+
+#[derive(Deserialize)]
+struct AssignmentLookup {
+    username: String,
+    branch_id: Uuid,
+}
+
+async fn find_assignment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<AssignmentLookup>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    let row = sqlx::query_as::<_, (Uuid,)>(
+        "SELECT ub.id
+         FROM user_branches ub
+         JOIN users u ON u.id = ub.user_id
+         WHERE u.username = $1 AND ub.branch_id = $2 AND ub.status = 'active'",
+    )
+    .bind(query.username.trim().to_lowercase())
+    .bind(query.branch_id)
+    .fetch_optional(&state.pool)
+    .await;
+    match row {
+        Ok(Some((id,))) => Json(json!({ "id": id })).into_response(),
+        _ => not_found(),
+    }
+}
+
+async fn revoke_assignment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    let mut tx = match state.pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return internal(),
+    };
+    let row = sqlx::query_as::<_, (Uuid, Uuid)>(
+        "UPDATE user_branches SET status = 'revoked'
+         WHERE id = $1 AND status = 'active'
+         RETURNING user_id, branch_id",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let Ok(Some((user_id, branch_id))) = row else {
+        return not_found();
+    };
+    let _ = sqlx::query(
+        "UPDATE user_operational_contexts
+         SET version = version + 1, updated_at = now()
+         WHERE user_id = $1 AND branch_id = $2",
+    )
+    .bind(user_id)
+    .bind(branch_id)
+    .execute(&mut *tx)
+    .await;
+    let _ = sqlx::query(
+        "UPDATE sessions SET revoked_at = now()
+         WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await;
+    if tx.commit().await.is_err() {
+        return internal();
+    }
+    let _ = audit(
+        &state.pool,
+        Some(actor.user_id),
+        None,
+        Some(branch_id),
+        "assignment.revoke",
+        Some("assignment"),
+        Some(id),
+        "ok",
+        None,
+        Uuid::new_v4(),
+    )
+    .await;
+    Json(json!({ "revoked": true })).into_response()
+}
+
+#[derive(Deserialize)]
+struct ActivateBody {
+    branch_id: Uuid,
+}
+
+async fn activate_branch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ActivateBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let mut tx = match state.pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return internal(),
+    };
+    if sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+        .bind(actor.user_id)
+        .execute(&mut *tx)
+        .await
+        .is_err()
+    {
+        return internal();
+    }
+    let assignment = sqlx::query_as::<_, (Uuid,)>(
+        "SELECT b.company_id
+         FROM user_branches ub
+         JOIN branches b ON b.id = ub.branch_id AND b.company_id = ub.company_id
+         JOIN companies c ON c.id = b.company_id
+         JOIN company_memberships m ON m.user_id = ub.user_id AND m.company_id = ub.company_id
+         WHERE ub.user_id = $1 AND ub.branch_id = $2
+           AND ub.status = 'active' AND b.status = 'active' AND c.status = 'active'
+           AND m.status = 'active'",
+    )
+    .bind(actor.user_id)
+    .bind(body.branch_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let Ok(Some((company_id,))) = assignment else {
+        return error_response(
+            StatusCode::FORBIDDEN,
+            "BRANCH_NOT_AUTHORIZED",
+            "Branch is not assigned",
+        );
+    };
+    let current = sqlx::query_as::<_, (Uuid,)>(
+        "SELECT branch_id FROM user_operational_contexts WHERE user_id = $1",
+    )
+    .bind(actor.user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .ok()
+    .flatten();
+    let switching_away = current.is_some_and(|(branch_id,)| branch_id != body.branch_id) || current.is_none();
+    if switching_away {
+        let blocked = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(
+                SELECT 1 FROM cash_sessions
+                WHERE user_id = $1 AND status = 'open' AND branch_id <> $2
+             )",
+        )
+        .bind(actor.user_id)
+        .bind(body.branch_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap_or(false);
+        if blocked {
+            return error_response(
+                StatusCode::CONFLICT,
+                "BRANCH_SWITCH_BLOCKED",
+                "Close or transfer the open cash session first",
+            );
+        }
+    }
+    let version = sqlx::query_as::<_, (i64,)>(
+        "INSERT INTO user_operational_contexts (user_id, company_id, branch_id, version)
+         VALUES ($1, $2, $3, 1)
+         ON CONFLICT (user_id) DO UPDATE
+         SET company_id = EXCLUDED.company_id,
+             branch_id = EXCLUDED.branch_id,
+             version = user_operational_contexts.version + 1,
+             updated_at = now()
+         RETURNING version",
+    )
+    .bind(actor.user_id)
+    .bind(company_id)
+    .bind(body.branch_id)
+    .fetch_one(&mut *tx)
+    .await;
+    let Ok((version,)) = version else {
+        return internal();
+    };
+    if current.is_some_and(|(branch_id,)| branch_id != body.branch_id) {
+        let _ = sqlx::query(
+            "UPDATE sessions SET revoked_at = now()
+             WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL",
+        )
+        .bind(actor.user_id)
+        .bind(actor.session_id)
+        .execute(&mut *tx)
+        .await;
+    }
+    let updated = sqlx::query(
+        "UPDATE sessions SET context_version = $1 WHERE id = $2 AND revoked_at IS NULL",
+    )
+    .bind(version)
+    .bind(actor.session_id)
+    .execute(&mut *tx)
+    .await;
+    if updated.is_err() || tx.commit().await.is_err() {
+        return internal();
+    }
+    let _ = audit(
+        &state.pool,
+        Some(actor.user_id),
+        Some(company_id),
+        Some(body.branch_id),
+        "branch.switch",
+        Some("branch"),
+        Some(body.branch_id),
+        "ok",
+        None,
+        Uuid::new_v4(),
+    )
+    .await;
+    Json(json!({ "branch_id": body.branch_id, "version": version })).into_response()
+}
+
+async fn open_cash(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        "INSERT INTO cash_sessions (id, user_id, company_id, branch_id, status)
+         VALUES ($1, $2, $3, $4, 'open')",
+    )
+    .bind(id)
+    .bind(actor.user_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .execute(&state.pool)
+    .await;
+    if inserted.is_err() {
+        return error_response(StatusCode::CONFLICT, "CASH_ALREADY_OPEN", "Cash session is already open");
+    }
+    Json(json!({ "id": id })).into_response()
+}
+
+async fn ping(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Option<Json<Value>>,
+) -> Response {
+    let _ = body;
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let _ = audit(
+        &state.pool,
+        Some(actor.user_id),
+        Some(company_id),
+        Some(branch_id),
+        "operation.ping",
+        None,
+        None,
+        "ok",
+        None,
+        Uuid::new_v4(),
+    )
+    .await;
+    Json(json!({ "company_id": company_id, "branch_id": branch_id })).into_response()
+}
+
+#[derive(Clone)]
+struct Actor {
+    user_id: Uuid,
+    session_id: Uuid,
+    is_platform_admin: bool,
+    must_change_password: bool,
+    context_version: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct UserRow {
+    id: Uuid,
+    username: String,
+    password_hash: String,
+    status: String,
+    must_change_password: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct CompanyRow {
+    id: Uuid,
+    code: String,
+    name: String,
+}
+
+async fn actor(state: &AppState, headers: &HeaderMap) -> Option<Actor> {
+    let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
+    let token = cookie.split(';').find_map(|part| {
+        let part = part.trim();
+        part.strip_prefix("nonah_session=")
+    })?;
+    let hash = token_hash(&state.config.session_secret, token);
+    let row = sqlx::query_as::<_, SessionRow>(
+        "SELECT s.id, s.user_id, s.context_version, u.is_platform_admin, u.must_change_password, u.status
+         FROM sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()",
+    )
+    .bind(&hash)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()??;
+    if row.status != "active" {
+        return None;
+    }
+    Some(Actor {
+        user_id: row.user_id,
+        session_id: row.id,
+        is_platform_admin: row.is_platform_admin,
+        must_change_password: row.must_change_password,
+        context_version: row.context_version,
+    })
+}
+
+#[derive(sqlx::FromRow)]
+struct SessionRow {
+    id: Uuid,
+    user_id: Uuid,
+    context_version: Option<i64>,
+    is_platform_admin: bool,
+    must_change_password: bool,
+    status: String,
+}
+
+async fn require_ready(state: &AppState, headers: &HeaderMap) -> Option<Actor> {
+    let actor = actor(state, headers).await?;
+    if actor.must_change_password {
+        return None;
+    }
+    Some(actor)
+}
+
+async fn gate(state: &AppState, headers: &HeaderMap) -> Response {
+    match actor(state, headers).await {
+        Some(actor) if actor.must_change_password => error_response(
+            StatusCode::FORBIDDEN,
+            "PASSWORD_CHANGE_REQUIRED",
+            "Change the temporary password first",
+        ),
+        _ => revoked(),
+    }
+}
+
+async fn live_context(state: &AppState, actor: &Actor) -> Option<(Uuid, Uuid)> {
+    let row = sqlx::query_as::<_, ContextRow>(
+        "SELECT c.company_id, c.branch_id, c.version
+         FROM user_operational_contexts c
+         JOIN user_branches ub ON ub.user_id = c.user_id AND ub.branch_id = c.branch_id
+         WHERE c.user_id = $1 AND ub.status = 'active'",
+    )
+    .bind(actor.user_id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()??;
+    if actor.context_version != Some(row.version) {
+        return None;
+    }
+    Some((row.company_id, row.branch_id))
+}
+
+#[derive(sqlx::FromRow)]
+struct ContextRow {
+    company_id: Uuid,
+    branch_id: Uuid,
+    version: i64,
+}
+
+async fn company_admin(state: &AppState, user_id: Uuid, company_id: Uuid) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+            SELECT 1 FROM company_memberships
+            WHERE user_id = $1 AND company_id = $2 AND role = 'company_admin' AND status = 'active'
+         )",
+    )
+    .bind(user_id)
+    .bind(company_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false)
+}
+
+async fn recent_attempts(state: &AppState, username: &str) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM login_attempts
+         WHERE username = $1 AND attempted_at > now() - make_interval(secs => $2)",
+    )
+    .bind(username)
+    .bind(state.config.login_window_seconds as f64)
+    .fetch_one(&state.pool)
+    .await
+}
+
+async fn audit(
+    pool: &PgPool,
+    actor: Option<Uuid>,
+    company_id: Option<Uuid>,
+    branch_id: Option<Uuid>,
+    action: &str,
+    object_type: Option<&str>,
+    object_id: Option<Uuid>,
+    result: &str,
+    reason: Option<&str>,
+    correlation_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO audit_events
+         (id, actor_user_id, company_id, branch_id, action, object_type, object_id, result, reason, correlation_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(actor)
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(action)
+    .bind(object_type)
+    .bind(object_id)
+    .bind(result)
+    .bind(reason)
+    .bind(correlation_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+fn new_token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+fn token_hash(secret: &str, token: &str) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    hasher.update(secret.as_bytes());
+    hasher.update(token.as_bytes());
+    hasher.finalize().to_vec()
+}
+
+fn session_cookie(token: &str, config: &Config) -> String {
+    let secure = if config.app_env == "production" || config.app_url.starts_with("https://") {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!("nonah_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200{secure}")
+}
+
+fn credentials() -> Response {
+    error_response(StatusCode::UNAUTHORIZED, "INVALID_CREDENTIALS", "Invalid credentials")
+}
+
+fn revoked() -> Response {
+    error_response(StatusCode::UNAUTHORIZED, "SESSION_REVOKED", "Session is not active")
+}
+
+fn forbidden() -> Response {
+    error_response(StatusCode::FORBIDDEN, "FORBIDDEN", "Forbidden")
+}
+
+fn not_found() -> Response {
+    error_response(StatusCode::NOT_FOUND, "NOT_FOUND", "Not found")
+}
+
+fn internal() -> Response {
+    error_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", "Internal error")
+}
+
+fn created(body: Value) -> Response {
+    (StatusCode::CREATED, Json(body)).into_response()
+}
+
+fn error_response(status: StatusCode, code: &str, message: &str) -> Response {
+    (
+        status,
+        Json(json!({
+            "error": {
+                "code": code,
+                "message": message,
+                "correlation_id": Uuid::new_v4()
+            }
+        })),
+    )
+        .into_response()
+}
+
+

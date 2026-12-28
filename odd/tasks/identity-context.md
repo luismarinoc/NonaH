@@ -23,14 +23,15 @@ Check: one active branch per user; switch is atomic; previous session cannot wri
 
 ## Tasks
 
-- T1 S1 parent pending — New Postgres cluster on 5433, outside the repo. Do not touch port 5432.
-- T2 S2 S3 S4 parent pending — Backend skeleton, required env, `/health`, secret gitignore.
-- T3 S2 S3 parent pending — Identity schema, login, session, password change, lockout. RED then GREEN.
-- T4 S2 S5 parent pending — Companies, assignments, exclusive context, switch, revocation, cross-tenant denial. RED then GREEN.
-- T5 S4 parent pending — README with run and test commands, no secrets.
+- T1 S1 parent done — New Postgres cluster on 5433, outside the repo. Do not touch port 5432. Commit 52e2c61. Verified `nonah` and `nonah_test` on 5433; 5432 still has only digipro and engram_cloud.
+- T2 S2 S3 S4 parent done — Backend skeleton, required env, `/health`, secret gitignore.
+- T3 S2 S3 parent done — Identity schema, login, session, password change, lockout. RED: login returned 404. GREEN: identity tests passed.
+- T4 S2 S5 parent done — Companies, assignments, exclusive context, switch, revocation, cross-tenant denial. Covered by the same 11 tests.
+- T5 S4 parent done — README with run and test commands, no secrets. `.env.example` was blocked by the secret-path guard; the variable names live in the README instead.
 
 ## Log
 
 L1. "Si ya estás, empieza a construir. Por favor, valida todo y trabaja como todo un profesional."
 L2. 2026-12-28. Prior constraints kept: new Postgres; no Google; no card data; no collection integration; local Mac is the test environment; Dokploy is production only and is not deployed in this slice.
 L3. Next feature after this one: waiter bill, registered sale, end-of-day quantities and total. Optional Transbank operation number as a short reference, never card data.
+L4. 2026-12-28. RED observed: 10 identity tests failed with 404 against the empty router; health passed. GREEN: `cargo test --manifest-path backend/Cargo.toml --test identity -- --test-threads=1` — 11 passed, 0 failed, 16.65s.

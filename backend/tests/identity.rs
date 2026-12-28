@@ -1,0 +1,610 @@
+use std::sync::OnceLock;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use backend::{bootstrap_admin, migrate, reset_database, router, test_config, Config};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::PgPool;
+use tower::ServiceExt;
+
+fn lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+async fn pool() -> PgPool {
+    let _ = dotenvy::from_path("../.env");
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&url)
+        .await
+        .expect("connect test database")
+}
+
+async fn app(config: Config) -> (axum::Router, PgPool) {
+    let pool = pool().await;
+    migrate(&pool).await.expect("migrate");
+    reset_database(&pool).await.expect("reset");
+    bootstrap_admin(&pool, "admin", "temporary-pass-12", true)
+        .await
+        .expect("bootstrap");
+    (router(pool.clone(), config), pool)
+}
+
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    cookie: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value, Option<String>) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    builder = builder.header("x-nonah-request", "1");
+    if let Some(cookie) = cookie {
+        builder = builder.header("cookie", format!("nonah_session={cookie}"));
+    }
+    let request = if let Some(body) = body {
+        builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let cookie = response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| {
+            value
+                .split(';')
+                .next()
+                .and_then(|part| part.strip_prefix("nonah_session="))
+                .map(str::to_string)
+        });
+    let set_cookie = response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let parsed: Value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    let _ = set_cookie;
+    (status, parsed, cookie)
+}
+
+async fn call_raw_cookie(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> String {
+    let mut builder = Request::builder().method(method).uri(uri);
+    builder = builder.header("x-nonah-request", "1");
+    let request = if let Some(body) = body {
+        builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+    let response = app.clone().oneshot(request).await.unwrap();
+    response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn code(body: &Value) -> Option<&str> {
+    body.get("error").and_then(|error| error.get("code")).and_then(Value::as_str)
+}
+
+#[tokio::test]
+async fn health_does_not_expose_the_database() {
+    let _guard = lock().lock().await;
+    let (app, _) = app(test_config()).await;
+    let (status, body, _) = call(&app, "GET", "/health", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let text = body.to_string();
+    assert!(text.contains("ok"));
+    assert!(!text.to_lowercase().contains("postgres://"));
+    assert!(!text.to_lowercase().contains("password"));
+}
+
+#[tokio::test]
+async fn login_rejects_unknown_and_wrong_password_the_same_way() {
+    let _guard = lock().lock().await;
+    let (app, _) = app(test_config()).await;
+    let (missing_status, missing_body, _) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "nobody", "password": "temporary-pass-12"})),
+    )
+    .await;
+    let (wrong_status, wrong_body, _) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "admin", "password": "not-the-password"})),
+    )
+    .await;
+    assert_eq!(missing_status, StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong_status, StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&missing_body), Some("INVALID_CREDENTIALS"));
+    assert_eq!(code(&missing_body), code(&wrong_body));
+}
+
+#[tokio::test]
+async fn session_cookie_is_http_only_and_google_is_not_a_door() {
+    let _guard = lock().lock().await;
+    let (app, _) = app(test_config()).await;
+    let header = call_raw_cookie(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        Some(json!({"username": "admin", "password": "temporary-pass-12"})),
+    )
+    .await;
+    assert!(header.to_lowercase().contains("httponly"));
+    assert!(header.to_lowercase().contains("samesite=lax"));
+    assert!(!header.to_lowercase().contains("secure"));
+    let (status, _, _) = call(&app, "GET", "/api/v1/auth/google", None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn password_change_is_required_before_operating() {
+    let _guard = lock().lock().await;
+    let (app, _) = app(test_config()).await;
+    let (_, _, cookie) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "admin", "password": "temporary-pass-12"})),
+    )
+    .await;
+    let cookie = cookie.expect("session");
+    let (blocked, body, _) = call(
+        &app,
+        "POST",
+        "/api/v1/companies",
+        Some(&cookie),
+        Some(json!({"code": "E01", "name": "Empresa Uno"})),
+    )
+    .await;
+    assert_eq!(blocked, StatusCode::FORBIDDEN);
+    assert_eq!(code(&body), Some("PASSWORD_CHANGE_REQUIRED"));
+    let (changed, _, _) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/change-password",
+        Some(&cookie),
+        Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"})),
+    )
+    .await;
+    assert_eq!(changed, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn two_companies_cannot_see_each_other_and_a_waiter_cannot_administer() {
+    let _guard = lock().lock().await;
+    let (app, _) = app(test_config()).await;
+    let admin = login_changed(&app).await;
+    let (_, company_a, _) = call(
+        &app,
+        "POST",
+        "/api/v1/companies",
+        Some(&admin),
+        Some(json!({"code": "E01", "name": "Empresa Uno"})),
+    )
+    .await;
+    let (_, company_b, _) = call(
+        &app,
+        "POST",
+        "/api/v1/companies",
+        Some(&admin),
+        Some(json!({"code": "E02", "name": "Empresa Dos"})),
+    )
+    .await;
+    let company_a = company_a["id"].as_str().unwrap();
+    let company_b = company_b["id"].as_str().unwrap();
+    let branch_a = create_branch(&app, &admin, company_a, "S01").await;
+    let branch_b = create_branch(&app, &admin, company_b, "S01").await;
+    let waiter = create_staff(&app, &admin, company_a, &branch_a, "waiter-a", "waiter").await;
+    let (status, body, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/companies/{company_b}"),
+        Some(&waiter),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!body.to_string().contains("Empresa Dos"));
+    let (denied, denied_body, _) = call(
+        &app,
+        "POST",
+        "/api/v1/companies",
+        Some(&waiter),
+        Some(json!({"code": "E03", "name": "No"})),
+    )
+    .await;
+    assert_eq!(denied, StatusCode::FORBIDDEN);
+    assert_eq!(code(&denied_body), Some("FORBIDDEN"));
+    let (ping, ping_body, _) = call(
+        &app,
+        "POST",
+        "/api/v1/operations/ping",
+        Some(&waiter),
+        Some(json!({"branch_id": branch_b})),
+    )
+    .await;
+    assert_eq!(ping, StatusCode::OK);
+    assert_eq!(ping_body["branch_id"].as_str(), Some(branch_a.as_str()));
+    assert_ne!(ping_body["branch_id"].as_str(), Some(branch_b.as_str()));
+}
+
+#[tokio::test]
+async fn branch_switch_is_exclusive_and_revokes_the_previous_session() {
+    let _guard = lock().lock().await;
+    let (app, _) = app(test_config()).await;
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "E01").await;
+    let s01 = create_branch(&app, &admin, &company, "S01").await;
+    let s02 = create_branch(&app, &admin, &company, "S02").await;
+    let pedro = create_staff(&app, &admin, &company, &s01, "pedro", "cashier").await;
+    assign(&app, &admin, &pedro_user_id(&app, &admin, "pedro").await, &s02, "supervisor").await;
+    let other_device = login(&app, "pedro", "changed-password-12").await;
+    let (switched, _, _) = call(
+        &app,
+        "POST",
+        "/api/v1/me/active-branch",
+        Some(&pedro),
+        Some(json!({"branch_id": s02})),
+    )
+    .await;
+    assert_eq!(switched, StatusCode::OK);
+    let (old, old_body, _) = call(
+        &app,
+        "POST",
+        "/api/v1/operations/ping",
+        Some(&other_device),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(old, StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&old_body), Some("SESSION_REVOKED"));
+    let (now, now_body, _) = call(
+        &app,
+        "POST",
+        "/api/v1/operations/ping",
+        Some(&pedro),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(now, StatusCode::OK);
+    assert_eq!(now_body["branch_id"].as_str(), Some(s02.as_str()));
+}
+
+#[tokio::test]
+async fn concurrent_switches_leave_one_authoritative_context() {
+    let _guard = lock().lock().await;
+    let (app, pool) = app(test_config()).await;
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "E01").await;
+    let s01 = create_branch(&app, &admin, &company, "S01").await;
+    let s02 = create_branch(&app, &admin, &company, "S02").await;
+    let first = create_staff(&app, &admin, &company, &s01, "pedro", "cashier").await;
+    let user_id = pedro_user_id(&app, &admin, "pedro").await;
+    assign(&app, &admin, &user_id, &s02, "supervisor").await;
+    let second = login(&app, "pedro", "changed-password-12").await;
+    let app_a = app.clone();
+    let app_b = app.clone();
+    let left = tokio::spawn(async move {
+        call(
+            &app_a,
+            "POST",
+            "/api/v1/me/active-branch",
+            Some(&first),
+            Some(json!({"branch_id": s01})),
+        )
+        .await
+    });
+    let right = tokio::spawn(async move {
+        call(
+            &app_b,
+            "POST",
+            "/api/v1/me/active-branch",
+            Some(&second),
+            Some(json!({"branch_id": s02})),
+        )
+        .await
+    });
+    let _ = left.await.unwrap();
+    let _ = right.await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM user_operational_contexts WHERE user_id = $1")
+        .bind(uuid::Uuid::parse_str(&user_id).unwrap())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn open_cash_blocks_a_branch_switch() {
+    let _guard = lock().lock().await;
+    let (app, _) = app(test_config()).await;
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "E01").await;
+    let s01 = create_branch(&app, &admin, &company, "S01").await;
+    let s02 = create_branch(&app, &admin, &company, "S02").await;
+    let pedro = create_staff(&app, &admin, &company, &s01, "pedro", "cashier").await;
+    assign(&app, &admin, &pedro_user_id(&app, &admin, "pedro").await, &s02, "cashier").await;
+    let (opened, _, _) = call(&app, "POST", "/api/v1/cash-sessions/open", Some(&pedro), Some(json!({}))).await;
+    assert_eq!(opened, StatusCode::OK);
+    let (blocked, body, _) = call(
+        &app,
+        "POST",
+        "/api/v1/me/active-branch",
+        Some(&pedro),
+        Some(json!({"branch_id": s02})),
+    )
+    .await;
+    assert_eq!(blocked, StatusCode::CONFLICT);
+    assert_eq!(code(&body), Some("BRANCH_SWITCH_BLOCKED"));
+    let (still, still_body, _) = call(&app, "POST", "/api/v1/operations/ping", Some(&pedro), Some(json!({}))).await;
+    assert_eq!(still, StatusCode::OK);
+    assert_eq!(still_body["branch_id"].as_str(), Some(s01.as_str()));
+}
+
+#[tokio::test]
+async fn repeated_failures_lock_the_account_without_a_different_error() {
+    let mut config = test_config();
+    config.login_max_attempts = 3;
+    let _guard = lock().lock().await;
+    let (app, _) = app(config).await;
+    let _admin = login_changed(&app).await;
+    for _ in 0..3 {
+        let (status, body, _) = call(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(json!({"username": "admin", "password": "wrong-password-12"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(code(&body), Some("INVALID_CREDENTIALS"));
+    }
+    let (locked, locked_body, cookie) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "admin", "password": "a-new-password-12"})),
+    )
+    .await;
+    assert_eq!(locked, StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&locked_body), Some("INVALID_CREDENTIALS"));
+    assert!(cookie.is_none());
+}
+
+#[tokio::test]
+async fn revoked_assignment_stops_the_open_session() {
+    let _guard = lock().lock().await;
+    let (app, _) = app(test_config()).await;
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let waiter = create_staff(&app, &admin, &company, &branch, "waiter-a", "waiter").await;
+    let assignment = assignment_id(&app, &admin, "waiter-a", &branch).await;
+    let (revoked, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/assignments/{assignment}/revoke"),
+        Some(&admin),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(revoked, StatusCode::OK);
+    let (status, body, _) = call(&app, "POST", "/api/v1/operations/ping", Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&body), Some("SESSION_REVOKED"));
+}
+
+#[tokio::test]
+async fn schema_has_no_card_data_and_two_staff_can_operate_one_branch() {
+    let _guard = lock().lock().await;
+    let (app, pool) = app(test_config()).await;
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let banned = [
+        "pan",
+        "cardholder",
+        "cardholder_name",
+        "card_number",
+        "cvv",
+        "expiry",
+        "track_data",
+        "primary_account_number",
+    ];
+    for column in &columns {
+        let name = column.to_lowercase();
+        assert!(
+            !banned.contains(&name.as_str()) && !name.contains("card") && !name.contains("cvv"),
+            "{column}"
+        );
+    }
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let maria = create_staff(&app, &admin, &company, &branch, "maria", "waiter").await;
+    let juan = create_staff(&app, &admin, &company, &branch, "juan", "waiter").await;
+    let (left, left_body, _) = call(&app, "POST", "/api/v1/operations/ping", Some(&maria), Some(json!({}))).await;
+    let (right, right_body, _) = call(&app, "POST", "/api/v1/operations/ping", Some(&juan), Some(json!({}))).await;
+    assert_eq!(left, StatusCode::OK);
+    assert_eq!(right, StatusCode::OK);
+    assert_eq!(left_body["branch_id"], right_body["branch_id"]);
+}
+
+async fn login(app: &axum::Router, username: &str, password: &str) -> String {
+    let (status, _, cookie) = call(
+        app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": username, "password": password})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "login {username}");
+    cookie.expect("cookie")
+}
+
+async fn login_changed(app: &axum::Router) -> String {
+    let cookie = login(app, "admin", "temporary-pass-12").await;
+    let (status, _, _) = call(
+        app,
+        "POST",
+        "/api/v1/auth/change-password",
+        Some(&cookie),
+        Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    cookie
+}
+
+async fn create_company(app: &axum::Router, admin: &str, code: &str) -> String {
+    let (status, body, _) = call(
+        app,
+        "POST",
+        "/api/v1/companies",
+        Some(admin),
+        Some(json!({"code": code, "name": code})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["id"].as_str().unwrap().to_string()
+}
+
+async fn create_branch(app: &axum::Router, admin: &str, company: &str, code: &str) -> String {
+    let (status, body, _) = call(
+        app,
+        "POST",
+        &format!("/api/v1/companies/{company}/branches"),
+        Some(admin),
+        Some(json!({"code": code, "name": code, "timezone": "America/Santiago"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["id"].as_str().unwrap().to_string()
+}
+
+async fn create_staff(
+    app: &axum::Router,
+    admin: &str,
+    company: &str,
+    branch: &str,
+    username: &str,
+    role: &str,
+) -> String {
+    let (status, user, _) = call(
+        app,
+        "POST",
+        "/api/v1/users",
+        Some(admin),
+        Some(json!({"username": username, "temporary_password": "temporary-pass-12"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{user}");
+    let user_id = user["id"].as_str().unwrap();
+    let (member, member_body, _) = call(
+        app,
+        "POST",
+        "/api/v1/memberships",
+        Some(admin),
+        Some(json!({"user_id": user_id, "company_id": company, "role": "member"})),
+    )
+    .await;
+    assert_eq!(member, StatusCode::CREATED, "{member_body}");
+    assign(app, admin, user_id, branch, role).await;
+    let cookie = login(app, username, "temporary-pass-12").await;
+    let (changed, _, _) = call(
+        app,
+        "POST",
+        "/api/v1/auth/change-password",
+        Some(&cookie),
+        Some(json!({"current_password": "temporary-pass-12", "new_password": "changed-password-12"})),
+    )
+    .await;
+    assert_eq!(changed, StatusCode::OK);
+    let (activated, activated_body, _) = call(
+        app,
+        "POST",
+        "/api/v1/me/active-branch",
+        Some(&cookie),
+        Some(json!({"branch_id": branch})),
+    )
+    .await;
+    assert_eq!(activated, StatusCode::OK, "{activated_body}");
+    cookie
+}
+
+async fn assign(app: &axum::Router, admin: &str, user_id: &str, branch: &str, role: &str) {
+    let (status, body, _) = call(
+        app,
+        "POST",
+        "/api/v1/assignments",
+        Some(admin),
+        Some(json!({"user_id": user_id, "branch_id": branch, "role": role})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+async fn pedro_user_id(app: &axum::Router, admin: &str, username: &str) -> String {
+    let (status, body, _) = call(
+        app,
+        "GET",
+        &format!("/api/v1/users?username={username}"),
+        Some(admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["id"].as_str().unwrap().to_string()
+}
+
+async fn assignment_id(app: &axum::Router, admin: &str, username: &str, branch: &str) -> String {
+    let (status, body, _) = call(
+        app,
+        "GET",
+        &format!("/api/v1/assignments?username={username}&branch_id={branch}"),
+        Some(admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["id"].as_str().unwrap().to_string()
+}
