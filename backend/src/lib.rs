@@ -122,7 +122,18 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/kitchen/lines/{id}/ready", post(mark_line_ready))
         .layer(middleware::from_fn(require_csrf))
         .fallback_service(ServeDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/static")))
+        .layer(middleware::map_response(revalidate))
         .with_state(state)
+}
+
+/// Tablets keep the screen open for days; without this header they reuse an
+/// old app.js after an update. `no-cache` still allows a cheap ETag check.
+async fn revalidate(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .entry(header::CACHE_CONTROL)
+        .or_insert(header::HeaderValue::from_static("no-cache"));
+    response
 }
 
 async fn require_csrf(request: Request<axum::body::Body>, next: Next) -> Response {

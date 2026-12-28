@@ -524,25 +524,32 @@ async function branchScreen() {
 
 async function floor() {
   const catalog = await api("GET", "/api/v1/catalog");
-  let bill = await api("GET", "/api/v1/bills/current");
+  let bill = { status: "none", lines: [], total: 0 };
   screen("Cuenta", `
     <div class="sell">
       <div class="catalog-side">
         <div class="open-bills" id="open-bills"></div>
+        <form class="new-table" id="new-table-form">
+          <input id="table" maxlength="40" autocomplete="off" placeholder="Nombre de la mesa, ej. Mesa 5">
+          <button class="primary" type="submit">Abrir mesa</button>
+          <button type="button" id="new-table-cancel">Cancelar</button>
+        </form>
+        <p class="flash" id="flash"></p>
         <div class="categories" id="categories"></div>
         <div class="builder" id="builder" hidden></div>
         <div class="products" id="products"></div>
       </div>
       <section class="ticket">
-        <label class="mesa">Mesa<input id="table" value="Mostrador"></label>
-        <p id="table-label"></p>
+        <div class="table-now" id="table-now">
+          <span class="kpi-label">Mesa</span>
+          <strong id="table-label">Sin mesa</strong>
+        </div>
         <div id="lines"></div>
         <p class="total" id="total"></p>
         <button class="primary" id="close" type="button">Cerrar cuenta</button>
         <label class="quiet-field">Nota extra<input id="line-note" maxlength="80" autocomplete="off" placeholder="Opcional"></label>
         <label class="quiet-field">Nº operación<input id="operation" inputmode="numeric" autocomplete="off"></label>
         <div class="quiet">
-          <button id="new-table" type="button">Nueva mesa</button>
           <button id="cancel" type="button">Anular mesa</button>
           <button id="day" type="button">Día</button>
         </div>
@@ -577,7 +584,13 @@ async function floor() {
       amount.className = "amount";
       amount.textContent = money(item.amount);
       button.append(name, amount);
-      button.onclick = () => openBuilder(item, button);
+      button.onclick = () => {
+        if (!hasTable()) {
+          askForTable();
+          return;
+        }
+        openBuilder(item, button);
+      };
       products.append(button);
     }
   }
@@ -652,11 +665,11 @@ async function floor() {
     builder.append(add);
   }
   async function addProduct(item, note) {
+    if (!hasTable()) {
+      askForTable();
+      return;
+    }
     try {
-      if (!bill.id || bill.status === "closed" || bill.status === "none") {
-        const table = document.querySelector("#table").value.trim() || "Mostrador";
-        bill = await api("POST", "/api/v1/bills", { table_label: table });
-      }
       await api("POST", `/api/v1/bills/${bill.id}/lines`, { product_id: item.id, quantity: 1, note });
       document.querySelector("#line-note").value = "";
       bill = await api("GET", `/api/v1/bills/${bill.id}`);
@@ -723,8 +736,54 @@ async function floor() {
       lines.append(row);
     }
     document.querySelector("#total").textContent = money(bill.total || 0);
-    const tableLabel = document.querySelector("#table-label");
-    tableLabel.textContent = bill.table_label || "";
+    const open = hasTable();
+    document.querySelector("#table-label").textContent = open ? (bill.table_label || "Sin nombre") : "Sin mesa";
+    document.querySelector("#table-now").classList.toggle("empty-table", !open);
+    document.querySelector("#products").classList.toggle("locked", !open);
+    document.querySelector("#close").disabled = !open;
+    document.querySelector("#cancel").disabled = !open;
+    if (open && (bill.lines || []).length === 0) {
+      const hint = document.createElement("p");
+      hint.className = "empty";
+      hint.textContent = "Mesa abierta. Tocá los productos para agregarlos.";
+      lines.append(hint);
+    }
+    if (!open) {
+      const hint = document.createElement("p");
+      hint.className = "empty";
+      hint.textContent = "Elegí una mesa arriba o abrí una nueva.";
+      lines.append(hint);
+    }
+  }
+  function hasTable() {
+    return Boolean(bill && bill.id && bill.status === "open");
+  }
+  function flash(text) {
+    document.querySelector("#flash").textContent = text;
+  }
+  function askForTable() {
+    flash("Primero elegí o abrí una mesa.");
+    const strip = document.querySelector("#open-bills");
+    strip.classList.remove("nudge");
+    void strip.offsetWidth;
+    strip.classList.add("nudge");
+  }
+  function showTableForm(show) {
+    const form = document.querySelector("#new-table-form");
+    form.classList.toggle("open", show);
+    document.querySelector(".catalog-side").classList.toggle("choosing", show);
+    if (show) {
+      closeBuilder();
+      bill = { status: "none", lines: [], total: 0 };
+      renderBill();
+      flash("Escribí el nombre y tocá Abrir mesa, o elegí una mesa de arriba.");
+      renderOpen().catch(showError);
+      const input = document.querySelector("#table");
+      input.value = "";
+      input.focus();
+    } else {
+      flash("");
+    }
   }
   setInterval(async () => {
     if (!bill.id || bill.status !== "open") return;
@@ -735,25 +794,64 @@ async function floor() {
       /* the next tap shows the error */
     }
   }, 5000);
+  let openTables = [];
   async function renderOpen() {
-    const open = await api("GET", "/api/v1/bills/open");
+    openTables = await api("GET", "/api/v1/bills/open");
     const list = document.querySelector("#open-bills");
     list.replaceChildren();
-    for (const item of open) {
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "add-table";
+    add.textContent = "+ Nueva mesa";
+    add.onclick = () => showTableForm(true);
+    list.append(add);
+    for (const item of openTables) {
       const button = document.createElement("button");
+      button.type = "button";
       button.textContent = (item.table_label || "Mesa") + " · " + money(item.total);
+      if (hasTable() && item.id === bill.id) button.classList.add("active");
       button.onclick = async () => {
-        bill = await api("GET", "/api/v1/bills/" + item.id);
-        document.querySelector("#table").value = bill.table_label || "";
-        renderBill();
+        try {
+          closeBuilder();
+          bill = await api("GET", "/api/v1/bills/" + item.id);
+          showTableForm(false);
+          renderBill();
+          await renderOpen();
+        } catch (error) {
+          showError(error);
+        }
       };
       list.append(button);
     }
   }
-  document.querySelector("#new-table").onclick = () => {
-    bill = { status: "none", lines: [], total: 0 };
-    renderBill();
-    document.querySelector("#table-label").textContent = "Nueva mesa";
+  document.querySelector("#new-table-cancel").onclick = () => {
+    showTableForm(false);
+    flash("Elegí una mesa o abrí una nueva.");
+  };
+  document.querySelector("#new-table-form").onsubmit = async (event) => {
+    event.preventDefault();
+    const name = document.querySelector("#table").value.trim();
+    if (!name) {
+      flash("Escribí el nombre de la mesa.");
+      return;
+    }
+    try {
+      closeBuilder();
+      const same = openTables.find((item) => (item.table_label || "").trim().toLowerCase() === name.toLowerCase());
+      if (same) {
+        bill = await api("GET", "/api/v1/bills/" + same.id);
+        showTableForm(false);
+        flash(name + " ya estaba abierta. Seguimos en esa mesa.");
+      } else {
+        const created = await api("POST", "/api/v1/bills", { table_label: name });
+        bill = await api("GET", "/api/v1/bills/" + created.id);
+        showTableForm(false);
+      }
+      renderBill();
+      await renderOpen();
+    } catch (error) {
+      showError(error);
+    }
   };
   renderBill();
   await renderOpen();
@@ -765,9 +863,10 @@ async function floor() {
         operation_number: operation || null,
       });
       document.querySelector("#operation").value = "";
+      const label = bill.table_label || "Mesa";
       bill = { status: "none", lines: [], total: 0 };
       renderBill();
-      document.querySelector("#table-label").textContent = "Cuenta cerrada · " + money(closed.total);
+      flash("Cuenta cerrada · " + label + " · " + money(closed.total) + ". Elegí la siguiente mesa.");
       await renderOpen();
     } catch (error) {
       showError(error);
@@ -776,22 +875,15 @@ async function floor() {
   document.querySelector("#cancel").onclick = async () => {
     if (!bill.id || bill.status !== "open") return;
     try {
+      const label = bill.table_label || "Mesa";
       await api("POST", "/api/v1/bills/" + bill.id + "/cancel", {});
       bill = { status: "none", lines: [], total: 0 };
       renderBill();
-      document.querySelector("#table-label").textContent = "Mesa anulada";
+      flash(label + " anulada.");
       await renderOpen();
     } catch (error) {
       showError(error);
     }
-  };
-  document.querySelector("#logout").onclick = async () => {
-    try {
-      await api("POST", "/api/v1/auth/logout", {});
-    } catch (error) {
-      showError(error);
-    }
-    loginScreen();
   };
   document.querySelector("#day").onclick = async () => {
     const report = await api("GET", "/api/v1/reports/day");

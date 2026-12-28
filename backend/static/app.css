@@ -122,6 +122,37 @@ button.back { min-height: 2.75rem; background: transparent; border: 1px solid #5
   font-size: 0.95rem;
 }
 .categories button.active { background: #e8a54b; color: #1c1917; font-weight: 700; }
+.open-bills button { border-color: #a8a29e; color: #faf7f2; }
+.open-bills button.active { background: #faf7f2; color: #1c1917; font-weight: 700; border-color: #faf7f2; }
+.open-bills button.add-table { border-style: dashed; border-color: #e8a54b; color: #e8a54b; font-weight: 700; }
+.open-bills.nudge { animation: nudge 0.45s ease; }
+@keyframes nudge { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }
+.new-table { display: none; }
+.new-table.open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0.5rem;
+  margin-bottom: 0.7rem;
+}
+.flash:empty { display: none; }
+.flash { color: #fde68a; margin: 0 0 0.6rem; font-weight: 600; }
+.products.locked button { opacity: 0.45; }
+.catalog-side.choosing .categories,
+.catalog-side.choosing .products,
+.catalog-side.choosing .builder { display: none; }
+.table-now {
+  display: grid;
+  gap: 0.1rem;
+  background: #141210;
+  border: 1px solid #faf7f2;
+  border-radius: 0.8rem;
+  padding: 0.6rem 0.8rem;
+  margin-bottom: 0.6rem;
+}
+.table-now strong { font-size: 1.6rem; letter-spacing: -0.02em; }
+.table-now.empty-table { border-style: dashed; border-color: #a8a29e; }
+.table-now.empty-table strong { color: #a8a29e; }
+button:disabled { opacity: 0.4; }
 .products { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.2rem, 1fr)); gap: 0.6rem; }
 .products button {
   min-height: 4.6rem;

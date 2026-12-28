@@ -751,3 +751,22 @@ async fn waiter_can_read_branch_catalog_and_current_bill() {
     assert_eq!(current_status, StatusCode::OK);
     assert_eq!(current["status"], "none");
 }
+
+#[tokio::test]
+async fn screens_ask_the_browser_to_revalidate_after_an_update() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    for uri in ["/", "/app.js", "/app.css", "/kitchen.html"] {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        assert_eq!(
+            response.headers().get("cache-control").and_then(|value| value.to_str().ok()),
+            Some("no-cache"),
+            "{uri}"
+        );
+    }
+}
