@@ -26,6 +26,7 @@ Check: the parent runs the suite and reports the observed result. The user is no
 - T1 S1 S2 S4 parent done — RED: `cargo test --test bills -- --test-threads=1` failed 0 passed, 3 failed, before the routes existed.
 - T2 S1 S2 S3 S4 parent done — Bills, server prices, close, cancel, day report, operation-number rejection.
 - T3 S5 parent done — GREEN: bills 3 passed, 0 failed, 6.53s. Identity regression 12 passed, 0 failed, 19.44s.
+- T4 S1 S5 parent done — Waiter screen at `/`. `cargo test --test waiter_screen -- --test-threads=1`: 2 passed, 0 failed, 2.12s. Bills still 4 passed.
 
 ## Log
 

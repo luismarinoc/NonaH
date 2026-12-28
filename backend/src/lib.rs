@@ -3,6 +3,7 @@ mod password;
 use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
 use axum::response::Response;
+use tower_http::services::ServeDir;
 use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, Request, StatusCode},
@@ -104,7 +105,12 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/bills/{id}/close", post(close_bill))
         .route("/api/v1/bills/{id}/cancel", post(cancel_bill))
         .route("/api/v1/reports/day", get(day_report))
+        .route("/api/v1/me", get(me))
+        .route("/api/v1/me/branches", get(my_branches))
+        .route("/api/v1/catalog", get(catalog))
+        .route("/api/v1/bills/current", get(current_bill))
         .layer(middleware::from_fn(require_csrf))
+        .fallback_service(ServeDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/static")))
         .with_state(state)
 }
 
@@ -1363,13 +1369,154 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
     .fetch_one(&state.pool)
     .await
     .unwrap_or(0);
+    let lines = sqlx::query_as::<_, BillLineRow>(
+        "SELECT name, quantity, unit_amount FROM bill_lines WHERE bill_id = $1 ORDER BY name",
+    )
+    .bind(bill_id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
     Json(json!({
         "id": bill_id,
         "status": status,
         "total": total,
-        "operation_number": operation_number.or(stored_number)
+        "operation_number": operation_number.or(stored_number),
+        "lines": lines.iter().map(|line| json!({
+            "name": line.name,
+            "quantity": line.quantity,
+            "unit_amount": line.unit_amount
+        })).collect::<Vec<_>>()
     }))
     .into_response()
+}
+
+#[derive(sqlx::FromRow)]
+struct BillLineRow {
+    name: String,
+    quantity: i32,
+    unit_amount: i32,
+}
+
+async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(actor) = actor(&state, &headers).await else {
+        return revoked();
+    };
+    let context = live_context(&state, &actor).await.map(|(company_id, branch_id)| {
+        json!({ "company_id": company_id, "branch_id": branch_id })
+    });
+    Json(json!({
+        "username": username_of(&state, actor.user_id).await,
+        "must_change_password": actor.must_change_password,
+        "context": context
+    }))
+    .into_response()
+}
+
+async fn username_of(state: &AppState, user_id: Uuid) -> String {
+    sqlx::query_scalar("SELECT username FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+async fn my_branches(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(actor) = actor(&state, &headers).await else {
+        return revoked();
+    };
+    let rows = sqlx::query_as::<_, BranchChoice>(
+        "SELECT b.id AS branch_id, b.company_id, b.code, b.name, ub.role
+         FROM user_branches ub
+         JOIN branches b ON b.id = ub.branch_id
+         WHERE ub.user_id = $1 AND ub.status = 'active' AND b.status = 'active'
+         ORDER BY b.name",
+    )
+    .bind(actor.user_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    Json(json!(rows.iter().map(|row| json!({
+        "branch_id": row.branch_id,
+        "company_id": row.company_id,
+        "code": row.code,
+        "name": row.name,
+        "role": row.role
+    })).collect::<Vec<_>>()))
+    .into_response()
+}
+
+#[derive(sqlx::FromRow)]
+struct BranchChoice {
+    branch_id: Uuid,
+    company_id: Uuid,
+    code: String,
+    name: String,
+    role: String,
+}
+
+async fn catalog(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let rows = sqlx::query_as::<_, CatalogItem>(
+        "SELECT p.id, p.name, bp.amount
+         FROM products p
+         JOIN branch_prices bp ON bp.product_id = p.id AND bp.branch_id = $2
+         WHERE p.company_id = $1 AND p.status = 'active'
+         ORDER BY p.name",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    Json(json!(rows.iter().map(|item| json!({
+        "id": item.id,
+        "name": item.name,
+        "amount": item.amount
+    })).collect::<Vec<_>>()))
+    .into_response()
+}
+
+#[derive(sqlx::FromRow)]
+struct CatalogItem {
+    id: Uuid,
+    name: String,
+    amount: i32,
+}
+
+async fn current_bill(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM bills
+         WHERE company_id = $1 AND branch_id = $2 AND created_by = $3 AND status = 'open'
+         ORDER BY created_at DESC
+         LIMIT 1",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(actor.user_id)
+    .fetch_optional(&state.pool)
+    .await;
+    match id {
+        Ok(Some(id)) => bill_summary(&state, id, None).await,
+        Ok(None) => Json(json!({ "status": "none" })).into_response(),
+        Err(_) => internal(),
+    }
 }
 
 fn reference_number(value: Option<&str>) -> Result<Option<String>, ()> {

@@ -1,0 +1,61 @@
+:root {
+  color: #faf7f2;
+  background: #1c1917;
+  font-family: "Avenir Next", "Segoe UI", sans-serif;
+  font-size: 18px;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+}
+
+main {
+  max-width: 32rem;
+  margin: 0 auto;
+  padding: 1.25rem 1rem 2rem;
+}
+
+h1 {
+  font-size: 1.6rem;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  margin: 0 0 1rem;
+}
+
+label, p { display: block; margin: 0 0 0.75rem; }
+
+input {
+  width: 100%;
+  min-height: 3.25rem;
+  border: 1px solid #57534e;
+  border-radius: 0.75rem;
+  background: #292524;
+  color: inherit;
+  font: inherit;
+  padding: 0 0.9rem;
+}
+
+button {
+  min-height: 3.25rem;
+  border: 0;
+  border-radius: 0.75rem;
+  background: #44403c;
+  color: inherit;
+  font: inherit;
+  padding: 0.7rem 0.9rem;
+}
+
+button.primary { background: #e8a54b; color: #1c1917; font-weight: 700; }
+button.danger { background: #7f1d1d; }
+
+.stack { display: grid; gap: 0.75rem; }
+.products { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+.products button { min-height: 5.5rem; text-align: left; }
+.amount { display: block; color: #d6d3d1; font-size: 0.95rem; }
+.ticket { border-top: 1px solid #44403c; margin-top: 1rem; padding-top: 1rem; }
+.row { display: flex; justify-content: space-between; gap: 1rem; margin: 0.35rem 0; }
+.total { font-size: 1.8rem; font-weight: 700; }
+.error { color: #fecaca; }

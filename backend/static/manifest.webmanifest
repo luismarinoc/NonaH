@@ -1,0 +1,9 @@
+{
+  "name": "NonaH",
+  "short_name": "NonaH",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1c1917",
+  "theme_color": "#1c1917",
+  "lang": "es-CL"
+}

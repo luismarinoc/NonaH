@@ -1,0 +1,96 @@
+use std::sync::OnceLock;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use backend::{bootstrap_admin, migrate, reset_database, router, test_config};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
+use tower::ServiceExt;
+
+fn lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+async fn app() -> axum::Router {
+    let _ = dotenvy::from_path("../.env");
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    let pool = PgPoolOptions::new().max_connections(5).connect(&url).await.expect("connect");
+    migrate(&pool).await.expect("migrate");
+    reset_database(&pool).await.expect("reset");
+    bootstrap_admin(&pool, "admin", "temporary-pass-12", true).await.expect("bootstrap");
+    router(pool, test_config())
+}
+
+async fn call(app: &axum::Router, method: &str, uri: &str, cookie: Option<&str>, body: Option<Value>) -> (StatusCode, Value, Option<String>) {
+    let mut builder = Request::builder().method(method).uri(uri).header("x-nonah-request", "1");
+    if let Some(cookie) = cookie {
+        builder = builder.header("cookie", format!("nonah_session={cookie}"));
+    }
+    let request = if let Some(body) = body {
+        builder.header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let cookie = response.headers().get("set-cookie").and_then(|value| value.to_str().ok()).and_then(|value| value.split(';').next().and_then(|part| part.strip_prefix("nonah_session=")).map(str::to_string));
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let parsed = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap_or(Value::Null) };
+    (status, parsed, cookie)
+}
+
+async fn text(app: &axum::Router, uri: &str) -> (StatusCode, String) {
+    let response = app.clone().oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8(bytes.to_vec()).unwrap_or_default())
+}
+
+#[tokio::test]
+async fn waiter_screen_is_served_and_has_no_card_field() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (status, html) = text(&app, "/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("Cerrar cuenta") || html.contains("app.js"));
+    let (_, script) = text(&app, "/app.js").await;
+    assert!(script.contains("Cerrar cuenta"));
+    assert!(script.contains("/api/v1/bills"));
+    assert!(!script.to_lowercase().contains("card"));
+    assert!(!script.to_lowercase().contains("tarjeta"));
+}
+
+#[tokio::test]
+async fn waiter_can_read_branch_catalog_and_current_bill() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (login_status, _, cookie) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username":"admin","password":"temporary-pass-12"}))).await;
+    assert_eq!(login_status, StatusCode::OK);
+    let cookie = cookie.unwrap();
+    let _ = call(&app, "POST", "/api/v1/auth/change-password", Some(&cookie), Some(json!({"current_password":"temporary-pass-12","new_password":"a-new-password-12"}))).await;
+    let (_, company, _) = call(&app, "POST", "/api/v1/companies", Some(&cookie), Some(json!({"code":"E01","name":"E01"}))).await;
+    let company = company["id"].as_str().unwrap();
+    let (_, branch, _) = call(&app, "POST", &format!("/api/v1/companies/{company}/branches"), Some(&cookie), Some(json!({"code":"S01","name":"Local","timezone":"America/Santiago"}))).await;
+    let branch = branch["id"].as_str().unwrap();
+    let (_, user, _) = call(&app, "POST", "/api/v1/users", Some(&cookie), Some(json!({"username":"garzon","temporary_password":"temporary-pass-12"}))).await;
+    let user_id = user["id"].as_str().unwrap();
+    let _ = call(&app, "POST", "/api/v1/memberships", Some(&cookie), Some(json!({"user_id":user_id,"company_id":company,"role":"member"}))).await;
+    let _ = call(&app, "POST", "/api/v1/assignments", Some(&cookie), Some(json!({"user_id":user_id,"branch_id":branch,"role":"waiter"}))).await;
+    let (_, product, _) = call(&app, "POST", &format!("/api/v1/companies/{company}/products"), Some(&cookie), Some(json!({"name":"Hamburguesa"}))).await;
+    let _ = call(&app, "POST", &format!("/api/v1/branches/{branch}/prices"), Some(&cookie), Some(json!({"product_id":product["id"],"amount":3500}))).await;
+    let (_, _, waiter) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username":"garzon","password":"temporary-pass-12"}))).await;
+    let waiter = waiter.unwrap();
+    let _ = call(&app, "POST", "/api/v1/auth/change-password", Some(&waiter), Some(json!({"current_password":"temporary-pass-12","new_password":"changed-password-12"}))).await;
+    let (branches_status, branches, _) = call(&app, "GET", "/api/v1/me/branches", Some(&waiter), None).await;
+    assert_eq!(branches_status, StatusCode::OK);
+    assert_eq!(branches[0]["name"], "Local");
+    let _ = call(&app, "POST", "/api/v1/me/active-branch", Some(&waiter), Some(json!({"branch_id":branch}))).await;
+    let (catalog_status, catalog, _) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    assert_eq!(catalog_status, StatusCode::OK);
+    assert_eq!(catalog[0]["amount"], 3500);
+    let (current_status, current, _) = call(&app, "GET", "/api/v1/bills/current", Some(&waiter), None).await;
+    assert_eq!(current_status, StatusCode::OK);
+    assert_eq!(current["status"], "none");
+}
