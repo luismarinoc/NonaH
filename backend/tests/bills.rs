@@ -472,6 +472,40 @@ async fn repeating_a_product_adds_quantity_and_logout_revokes_the_session() {
 }
 
 #[tokio::test]
+async fn another_waiter_cannot_remove_a_unit_from_my_bill() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let item = product(&app, &admin, &company, &branch, "Item", 100).await;
+    let owner = waiter(&app, &admin, &company, &branch, "owner").await;
+    let other = waiter(&app, &admin, &company, &branch, "other").await;
+    let (_, bill) = call(&app, "POST", "/api/v1/bills", Some(&owner), Some(json!({}))).await;
+    let id = bill["id"].as_str().unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines"),
+        Some(&owner),
+        Some(json!({"product_id": item, "quantity": 2})),
+    )
+    .await;
+    let (status, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines/remove"),
+        Some(&other),
+        Some(json!({"product_id": item})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, bill) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&owner), None).await;
+    assert_eq!(bill["lines"][0]["quantity"], 2);
+    assert_eq!(bill["total"], json!(200));
+}
+
+#[tokio::test]
 async fn cancelled_bill_does_not_count_and_a_card_number_is_rejected() {
     let _guard = lock().lock().await;
     let app = app().await;

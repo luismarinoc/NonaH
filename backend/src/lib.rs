@@ -1108,11 +1108,12 @@ async fn add_line(
         return error_response(StatusCode::BAD_REQUEST, "INVALID_QUANTITY", "Quantity must be positive");
     }
     let bill = sqlx::query_as::<_, (String,)>(
-        "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3",
+        "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4",
     )
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
+    .bind(actor.user_id)
     .fetch_optional(&state.pool)
     .await;
     let Ok(Some((status,))) = bill else {
@@ -1136,33 +1137,22 @@ async fn add_line(
     let Ok(Some((name, unit_amount))) = price else {
         return not_found();
     };
-    let updated = sqlx::query(
-        "UPDATE bill_lines SET quantity = quantity + $3 WHERE bill_id = $1 AND product_id = $2",
+    let inserted = sqlx::query(
+        "INSERT INTO bill_lines (id, bill_id, product_id, name, quantity, unit_amount)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (bill_id, product_id)
+         DO UPDATE SET quantity = bill_lines.quantity + EXCLUDED.quantity",
     )
+    .bind(Uuid::new_v4())
     .bind(bill_id)
     .bind(body.product_id)
+    .bind(&name)
     .bind(body.quantity)
+    .bind(unit_amount)
     .execute(&state.pool)
     .await;
-    let Ok(updated) = updated else {
+    if inserted.is_err() {
         return internal();
-    };
-    if updated.rows_affected() == 0 {
-        let inserted = sqlx::query(
-            "INSERT INTO bill_lines (id, bill_id, product_id, name, quantity, unit_amount)
-             VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(Uuid::new_v4())
-        .bind(bill_id)
-        .bind(body.product_id)
-        .bind(&name)
-        .bind(body.quantity)
-        .bind(unit_amount)
-        .execute(&state.pool)
-        .await;
-        if inserted.is_err() {
-            return internal();
-        }
     }
     bill_summary(&state, bill_id, None).await
 }
@@ -1187,12 +1177,13 @@ async fn remove_line(
     let open = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(
             SELECT 1 FROM bills
-            WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND status = 'open'
+            WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4 AND status = 'open'
          )",
     )
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
+    .bind(actor.user_id)
     .fetch_one(&state.pool)
     .await
     .unwrap_or(false);
@@ -1250,11 +1241,12 @@ async fn close_bill(
         return revoked();
     };
     let current = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT status, operation_number FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3",
+        "SELECT status, operation_number FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4",
     )
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
+    .bind(actor.user_id)
     .fetch_optional(&state.pool)
     .await;
     let Ok(Some((status, stored_number))) = current else {
@@ -1288,12 +1280,13 @@ async fn close_bill(
     let updated = sqlx::query(
         "UPDATE bills
          SET status = 'closed', closed_at = now(), operation_number = $4
-         WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND status = 'open'",
+         WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $5 AND status = 'open'",
     )
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
     .bind(operation_number.as_deref())
+    .bind(actor.user_id)
     .execute(&state.pool)
     .await;
     if updated.is_err() {
@@ -1315,22 +1308,24 @@ async fn cancel_bill(
     };
     let updated = sqlx::query(
         "UPDATE bills SET status = 'cancelled'
-         WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND status = 'open'",
+         WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4 AND status = 'open'",
     )
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
+    .bind(actor.user_id)
     .execute(&state.pool)
     .await;
     match updated {
         Ok(result) if result.rows_affected() == 1 => Json(json!({ "status": "cancelled" })).into_response(),
         Ok(_) => {
             let status = sqlx::query_scalar::<_, String>(
-                "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3",
+                "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4",
             )
             .bind(bill_id)
             .bind(company_id)
             .bind(branch_id)
+            .bind(actor.user_id)
             .fetch_optional(&state.pool)
             .await;
             match status {
@@ -1357,11 +1352,12 @@ async fn get_bill(
         return revoked();
     };
     let found = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3)",
+        "SELECT EXISTS(SELECT 1 FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4)",
     )
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
+    .bind(actor.user_id)
     .fetch_one(&state.pool)
     .await
     .unwrap_or(false);
