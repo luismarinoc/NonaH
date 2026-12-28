@@ -36,14 +36,25 @@ function screen(title, body, options = {}) {
   shell.className = "shell";
   const header = document.createElement("header");
   header.className = "top";
+  const actions = document.createElement("div");
+  actions.className = "top-actions";
+  if (options.home) {
+    const home = document.createElement("button");
+    home.type = "button";
+    home.className = "back";
+    home.textContent = options.homeLabel || "Inicio";
+    home.onclick = options.home;
+    actions.append(home);
+  }
   if (options.back) {
     const back = document.createElement("button");
     back.type = "button";
     back.className = "back";
     back.textContent = options.backLabel || "Volver";
     back.onclick = options.back;
-    header.append(back);
+    actions.append(back);
   }
+  if (actions.childElementCount) header.append(actions);
   const titles = document.createElement("div");
   if (options.eyebrow) {
     const eye = document.createElement("p");
@@ -109,7 +120,13 @@ function passwordScreen() {
       <label>Nueva<input name="new_password" type="password" minlength="12" required></label>
       <p class="error"></p>
       <button class="primary" type="submit">Guardar</button>
-    </form>`);
+    </form>`, {
+    back: async () => {
+      await api("POST", "/api/v1/auth/logout", {}).catch(() => {});
+      loginScreen();
+    },
+    backLabel: "Volver",
+  });
   document.querySelector("#password").onsubmit = async (event) => {
     event.preventDefault();
     const form = new FormData(event.target);
@@ -131,15 +148,68 @@ function setupScreen() {
 
   async function enterAdmin() {
     const companies = await api("GET", "/api/v1/companies");
-    const places = [];
+    state.companies = [];
     for (const company of companies) {
       const branches = await api("GET", "/api/v1/companies/" + company.id + "/branches");
-      for (const branch of branches) places.push({ company, branch });
+      state.companies.push({ company, branches });
     }
-    state.places = places;
-    if (places.length === 1) return localHome(places[0].company, places[0].branch);
-    if (places.length > 1) return choosePlace();
+    if (state.companies.length === 1) return companyHome(state.companies[0]);
+    if (state.companies.length > 1) return companiesHome();
     return newCompany();
+  }
+
+  function companiesHome() {
+    screen("Empresas", `<div class="stack" id="companies"></div>`, {
+      back: async () => {
+        await api("POST", "/api/v1/auth/logout", {});
+        loginScreen();
+      },
+      backLabel: "Salir",
+    });
+    const list = document.querySelector("#companies");
+    for (const item of state.companies) {
+      const button = document.createElement("button");
+      button.textContent = item.company.name;
+      button.onclick = () => companyHome(item);
+      list.append(button);
+    }
+    const create = document.createElement("button");
+    create.className = "back";
+    create.textContent = "Nueva empresa";
+    create.onclick = () => newCompany();
+    list.append(create);
+  }
+
+  function companyHome(item) {
+    state.companyId = item.company.id;
+    state.companyName = item.company.name;
+    state.places = item.branches.map((branch) => ({ company: item.company, branch }));
+    screen(item.company.name, `<h2>Sucursales</h2><div class="stack" id="branches"></div>`, {
+      eyebrow: "Inicio",
+      back: state.companies.length > 1 ? companiesHome : async () => {
+        await api("POST", "/api/v1/auth/logout", {});
+        loginScreen();
+      },
+      backLabel: state.companies.length > 1 ? "Empresas" : "Salir",
+    });
+    const list = document.querySelector("#branches");
+    for (const branch of item.branches) {
+      const button = document.createElement("button");
+      button.textContent = branch.name;
+      button.onclick = () => localHome(item.company, branch);
+      list.append(button);
+    }
+    const create = document.createElement("button");
+    create.className = "back";
+    create.textContent = "Nueva sucursal";
+    create.onclick = () => newBranch(item.company);
+    list.append(create);
+  }
+
+  function goHome() {
+    const item = (state.companies || []).find((entry) => entry.company.id === state.companyId);
+    if (item) return companyHome(item);
+    return enterAdmin();
   }
 
   function choosePlace() {
@@ -240,10 +310,11 @@ function setupScreen() {
     state.branchId = branch.id;
     state.companyName = company.name;
     state.branchName = branch.name;
-    const leave = state.places.length > 1
-      ? { back: choosePlace, backLabel: "Cambiar local" }
-      : { back: async () => { await api("POST", "/api/v1/auth/logout", {}); loginScreen(); }, backLabel: "Salir" };
-    screen(branch.name, `<nav id="local-nav"></nav><p class="error"></p>`, { ...leave, eyebrow: company.name });
+    screen(branch.name, `<nav id="local-nav"></nav><p class="error"></p>`, {
+      home: goHome,
+      homeLabel: "Inicio",
+      eyebrow: company.name,
+    });
     const nav = document.querySelector("#local-nav");
     for (const item of [
       ["Carta", () => menuScreen()],
@@ -259,7 +330,7 @@ function setupScreen() {
   }
 
   async function menuScreen() {
-    screen("Carta", `<div id="priced"></div><form id="product" class="stack"><label>Producto<input name="name" required></label><label>Precio<input name="amount" inputmode="numeric" required></label><button class="primary" type="submit">Agregar</button></form><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", eyebrow: state.companyName + " \u00b7 " + state.branchName });
+    screen("Carta", `<div id="priced"></div><form id="product" class="stack"><label>Producto<input name="name" required></label><label>Precio<input name="amount" inputmode="numeric" required></label><button class="primary" type="submit">Agregar</button></form><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName + " \u00b7 " + state.branchName });
     await loadProducts();
     document.querySelector("#product").onsubmit = async (event) => {
       event.preventDefault();
@@ -297,7 +368,7 @@ function setupScreen() {
   }
 
   async function staffScreen() {
-    screen("Personal", `<div id="staff"></div><form id="waiter" class="stack"><label>Sucursal<select id="staff-branch" name="branch_id" required></select></label><label>Rol<select name="role"><option value="waiter">Garz\u00f3n</option><option value="kitchen">Cocina</option></select></label><label>Usuario<input name="username" autocomplete="off" required></label><label>Contrase\u00f1a temporal<input name="password" type="password" minlength="12" required></label><button class="primary" type="submit">Crear</button></form><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", eyebrow: state.companyName });
+    screen("Personal", `<div id="staff"></div><form id="waiter" class="stack"><label>Sucursal<select id="staff-branch" name="branch_id" required></select></label><label>Rol<select name="role"><option value="waiter">Garz\u00f3n</option><option value="kitchen">Cocina</option></select></label><label>Usuario<input name="username" autocomplete="off" required></label><label>Contrase\u00f1a temporal<input name="password" type="password" minlength="12" required></label><button class="primary" type="submit">Crear</button></form><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName + " \u00b7 " + state.branchName });
     const branchSelect = document.querySelector("#staff-branch");
     const branches = await api("GET", "/api/v1/companies/" + state.companyId + "/branches");
     for (const branch of branches) {
@@ -353,7 +424,7 @@ function setupScreen() {
   }
 
   async function dayScreen() {
-    screen("D\u00eda", `<div id="day-box"></div><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", eyebrow: state.companyName + " \u00b7 " + state.branchName });
+    screen("D\u00eda", `<div id="day-box"></div><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName + " \u00b7 " + state.branchName });
     const report = await api("GET", "/api/v1/branches/" + state.branchId + "/day");
     const box = document.querySelector("#day-box");
     const summary = document.createElement("p");
@@ -370,7 +441,13 @@ function setupScreen() {
 
 async function branchScreen() {
   const branches = await api("GET", "/api/v1/me/branches");
-  screen("Sucursal", `<div class="stack" id="branches"></div>`);
+  screen("Sucursal", `<div class="stack" id="branches"></div>`, {
+    back: async () => {
+      await api("POST", "/api/v1/auth/logout", {});
+      loginScreen();
+    },
+    backLabel: "Salir",
+  });
   const list = document.querySelector("#branches");
   for (const branch of branches) {
     const button = document.createElement("button");
@@ -406,7 +483,13 @@ async function floor() {
         <p class="error"></p>
         <p id="day-total"></p>
       </div>
-    </section>`);
+    </section>`, {
+    back: async () => {
+      await api("POST", "/api/v1/auth/logout", {});
+      loginScreen();
+    },
+    backLabel: "Salir",
+  });
   const products = document.querySelector("#products");
   for (const item of catalog) {
     const button = document.createElement("button");

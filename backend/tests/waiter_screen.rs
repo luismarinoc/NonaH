@@ -601,8 +601,8 @@ async fn admin_adds_a_second_branch_and_a_waiter_cannot() {
     .await;
     assert!(listed.as_array().unwrap().iter().any(|item| item["id"] == second["id"]));
     let script = include_str!("../static/app.js");
-    assert!(script.contains("Nuevo local"));
-    assert!(script.contains("Otra sucursal"));
+    assert!(script.contains("Nueva sucursal"));
+    assert!(script.contains("Inicio"));
     assert!(script.contains("button.textContent"));
 }
 

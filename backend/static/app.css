@@ -34,6 +34,12 @@ body {
   margin-bottom: 1rem;
 }
 
+.top-actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
 .eyebrow {
   margin: 0 0 0.2rem;
   color: #d6d3d1;
@@ -54,7 +60,15 @@ h1 {
   font-size: 1.6rem;
   font-weight: 650;
   letter-spacing: -0.03em;
-  margin: 0 0 1rem;
+  margin: 0;
+}
+
+h2 {
+  margin: 0 0 0.75rem;
+  font-size: 0.95rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #d6d3d1;
 }
 
 label, p { display: block; margin: 0; }
