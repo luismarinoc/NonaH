@@ -1182,10 +1182,7 @@ async fn close_bill(
     if status == "cancelled" {
         return error_response(StatusCode::CONFLICT, "BILL_CANCELLED", "Bill is cancelled");
     }
-    if status == "closed" {
-        return bill_summary(&state, bill_id, stored_number).await;
-    }
-    let requested = body.and_then(|Json(body)| body.operation_number);
+    let requested = body.as_ref().and_then(|Json(body)| body.operation_number.clone());
     let operation_number = match reference_number(requested.as_deref()) {
         Ok(value) => value,
         Err(()) => {
@@ -1196,6 +1193,9 @@ async fn close_bill(
             );
         }
     };
+    if status == "closed" {
+        return bill_summary(&state, bill_id, stored_number).await;
+    }
     let lines: i64 = sqlx::query_scalar("SELECT count(*) FROM bill_lines WHERE bill_id = $1")
         .bind(bill_id)
         .fetch_one(&state.pool)
@@ -1376,10 +1376,12 @@ fn reference_number(value: Option<&str>) -> Result<Option<String>, ()> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    if value.chars().count() > 20 {
+    let digits: String = value.chars().filter(|character| character.is_ascii_digit()).collect();
+    let separators_only = value.chars().all(|character| character.is_ascii_digit() || matches!(character, ' ' | '-' | '.'));
+    if separators_only && (13..=19).contains(&digits.len()) {
         return Err(());
     }
-    if value.chars().all(|character| character.is_ascii_digit()) && (13..=19).contains(&value.len()) {
+    if value.chars().count() > 20 {
         return Err(());
     }
     Ok(Some(value.to_string()))

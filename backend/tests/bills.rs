@@ -371,6 +371,56 @@ async fn cancelled_bill_does_not_count_and_a_card_number_is_rejected() {
 }
 
 #[tokio::test]
+async fn card_numbers_are_rejected_even_when_formatted_or_bill_is_closed() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let item = product(&app, &admin, &company, &branch, "Item", 100).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let (_, bill) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({}))).await;
+    let id = bill["id"].as_str().unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines"),
+        Some(&waiter),
+        Some(json!({"product_id": item, "quantity": 1})),
+    )
+    .await;
+    let uri = format!("/api/v1/bills/{id}/close");
+    let (status, body) = call(
+        &app,
+        "POST",
+        &uri,
+        Some(&waiter),
+        Some(json!({"operation_number": "4111-1111-1111-1111"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(code(&body), Some("CARD_DATA_REJECTED"));
+    let (_, stored) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&waiter), None).await;
+    assert_eq!(stored["status"], "open");
+    assert!(stored["operation_number"].is_null());
+
+    let (status, _) = call(&app, "POST", &uri, Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = call(
+        &app,
+        "POST",
+        &uri,
+        Some(&waiter),
+        Some(json!({"operation_number": "4111111111111111"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(code(&body), Some("CARD_DATA_REJECTED"));
+    let (_, stored) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&waiter), None).await;
+    assert!(stored["operation_number"].is_null());
+}
+
+#[tokio::test]
 async fn another_company_cannot_see_the_bill_or_the_day() {
     let _guard = lock().lock().await;
     let app = app().await;
