@@ -472,6 +472,66 @@ async fn repeating_a_product_adds_quantity_and_logout_revokes_the_session() {
 }
 
 #[tokio::test]
+async fn line_notes_separate_instructions_from_plain_repeated_products() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let item = product(&app, &admin, &company, &branch, "Item", 100).await;
+    let owner = waiter(&app, &admin, &company, &branch, "owner").await;
+    let other = waiter(&app, &admin, &company, &branch, "other").await;
+    let (_, bill) = call(&app, "POST", "/api/v1/bills", Some(&owner), Some(json!({}))).await;
+    let id = bill["id"].as_str().unwrap();
+    let uri = format!("/api/v1/bills/{id}/lines");
+
+    for note in [None, Some("   ")] {
+        let body = match note {
+            Some(note) => json!({"product_id": item, "quantity": 1, "note": note}),
+            None => json!({"product_id": item, "quantity": 1}),
+        };
+        let (status, response) = call(&app, "POST", &uri, Some(&owner), Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+    }
+    let (status, response) = call(
+        &app, "POST", &uri, Some(&owner),
+        Some(json!({"product_id": item, "quantity": 1, "note": " sin cebolla "})),
+    ).await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(response["total"], json!(300));
+    let lines = response["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 2);
+    assert!(lines.iter().any(|line| line["note"] == "" && line["quantity"] == 2));
+    assert!(lines.iter().any(|line| line["note"] == "sin cebolla" && line["quantity"] == 1));
+
+    let (denied, denied_body) = call(
+        &app, "POST", &uri, Some(&other),
+        Some(json!({"product_id": item, "quantity": 1, "note": "sin cebolla"})),
+    ).await;
+    assert_eq!(denied, StatusCode::NOT_FOUND, "{denied_body}");
+    let (rejected, rejected_body) = call(
+        &app, "POST", &uri, Some(&owner),
+        Some(json!({"product_id": item, "quantity": 1, "note": "x".repeat(81)})),
+    ).await;
+    assert_eq!(rejected, StatusCode::BAD_REQUEST, "{rejected_body}");
+    assert_eq!(code(&rejected_body), Some("NOTE_TOO_LONG"));
+    let (status, stored) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(stored["lines"], response["lines"]);
+    assert_eq!(stored["total"], json!(300));
+
+    let (removed, after) = call(
+        &app, "POST", &format!("/api/v1/bills/{id}/lines/remove"), Some(&owner),
+        Some(json!({"product_id": item, "note": "sin cebolla"})),
+    ).await;
+    assert_eq!(removed, StatusCode::OK, "{after}");
+    assert_eq!(after["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(after["lines"][0]["note"], "");
+    assert_eq!(after["lines"][0]["quantity"], 2);
+    assert_eq!(after["total"], json!(200));
+}
+
+#[tokio::test]
 async fn removing_one_unit_after_price_change_removes_only_one_unit() {
     let _guard = lock().lock().await;
     let app = app().await;

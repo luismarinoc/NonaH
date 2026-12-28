@@ -1237,6 +1237,7 @@ struct LineBody {
     product_id: Uuid,
     quantity: i32,
     amount: Option<i32>,
+    note: Option<String>,
 }
 
 async fn add_line(
@@ -1254,6 +1255,10 @@ async fn add_line(
     };
     if body.quantity <= 0 {
         return error_response(StatusCode::BAD_REQUEST, "INVALID_QUANTITY", "Quantity must be positive");
+    }
+    let note = body.note.as_deref().unwrap_or("").trim();
+    if note.chars().count() > 80 {
+        return error_response(StatusCode::BAD_REQUEST, "NOTE_TOO_LONG", "Note must be 80 characters or fewer");
     }
     let bill = sqlx::query_as::<_, (String,)>(
         "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4",
@@ -1286,9 +1291,9 @@ async fn add_line(
         return not_found();
     };
     let inserted = sqlx::query(
-        "INSERT INTO bill_lines (id, bill_id, product_id, name, quantity, unit_amount)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         ON CONFLICT (bill_id, product_id, unit_amount)
+        "INSERT INTO bill_lines (id, bill_id, product_id, name, quantity, unit_amount, note)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (bill_id, product_id, unit_amount, note)
          DO UPDATE SET quantity = bill_lines.quantity + EXCLUDED.quantity",
     )
     .bind(Uuid::new_v4())
@@ -1297,6 +1302,7 @@ async fn add_line(
     .bind(&name)
     .bind(body.quantity)
     .bind(unit_amount)
+    .bind(note)
     .execute(&state.pool)
     .await;
     if inserted.is_err() {
@@ -1308,6 +1314,7 @@ async fn add_line(
 #[derive(Deserialize)]
 struct RemoveLineBody {
     product_id: Uuid,
+    note: Option<String>,
 }
 
 async fn remove_line(
@@ -1340,12 +1347,13 @@ async fn remove_line(
     }
     let target = sqlx::query_as::<_, (Uuid, i32)>(
         "SELECT id, quantity FROM bill_lines
-         WHERE bill_id = $1 AND product_id = $2 AND quantity > 0
+         WHERE bill_id = $1 AND product_id = $2 AND note = $3 AND quantity > 0
          ORDER BY unit_amount DESC, id
          LIMIT 1",
     )
     .bind(bill_id)
     .bind(body.product_id)
+    .bind(body.note.as_deref().unwrap_or("").trim())
     .fetch_optional(&state.pool)
     .await;
     let Ok(Some((line_id, quantity))) = target else {
@@ -1604,7 +1612,7 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
     .await
     .unwrap_or(0);
     let lines = sqlx::query_as::<_, BillLineRow>(
-        "SELECT product_id, name, quantity, unit_amount FROM bill_lines WHERE bill_id = $1 ORDER BY name",
+        "SELECT product_id, name, quantity, unit_amount, note FROM bill_lines WHERE bill_id = $1 ORDER BY name, note",
     )
     .bind(bill_id)
     .fetch_all(&state.pool)
@@ -1620,7 +1628,8 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
             "product_id": line.product_id,
             "name": line.name,
             "quantity": line.quantity,
-            "unit_amount": line.unit_amount
+            "unit_amount": line.unit_amount,
+            "note": line.note
         })).collect::<Vec<_>>()
     }))
     .into_response()
@@ -1632,6 +1641,7 @@ struct BillLineRow {
     name: String,
     quantity: i32,
     unit_amount: i32,
+    note: String,
 }
 
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {

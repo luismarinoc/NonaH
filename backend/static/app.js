@@ -296,6 +296,7 @@ async function floor() {
     <div class="stack" id="open-bills"></div>
     <button id="new-table" type="button">Nueva mesa</button>
     <label>Mesa<input id="table" value="Mostrador"></label>
+    <label>Nota para el siguiente producto<input id="line-note" maxlength="80" autocomplete="off" placeholder="Ej. sin cebolla"></label>
     <div class="products" id="products"></div>
     <section class="ticket">
       <p id="table-label"></p>
@@ -326,7 +327,9 @@ async function floor() {
           const table = document.querySelector("#table").value.trim() || "Mostrador";
           bill = await api("POST", "/api/v1/bills", { table_label: table });
         }
-        await api("POST", `/api/v1/bills/${bill.id}/lines`, { product_id: item.id, quantity: 1 });
+        const note = document.querySelector("#line-note");
+        await api("POST", `/api/v1/bills/${bill.id}/lines`, { product_id: item.id, quantity: 1, note: note.value });
+        note.value = "";
         bill = await api("GET", `/api/v1/bills/${bill.id}`);
         renderBill();
         await renderOpen();
@@ -344,13 +347,18 @@ async function floor() {
       row.className = "row";
       const label = document.createElement("span");
       label.textContent = line.quantity + " " + line.name;
+      if (line.note) {
+        const note = document.createElement("small");
+        note.textContent = line.note;
+        label.append(document.createElement("br"), note);
+      }
       const value = document.createElement("span");
       value.textContent = money(line.quantity * line.unit_amount);
       const less = document.createElement("button");
       less.type = "button";
       less.textContent = "−";
       less.onclick = async () => {
-        bill = await api("POST", "/api/v1/bills/" + bill.id + "/lines/remove", { product_id: line.product_id });
+        bill = await api("POST", "/api/v1/bills/" + bill.id + "/lines/remove", { product_id: line.product_id, note: line.note });
         renderBill();
         await renderOpen();
       };
