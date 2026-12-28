@@ -109,6 +109,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/me/branches", get(my_branches))
         .route("/api/v1/catalog", get(catalog))
         .route("/api/v1/bills/current", get(current_bill))
+        .route("/api/v1/bills/open", get(open_bills))
         .layer(middleware::from_fn(require_csrf))
         .fallback_service(ServeDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/static")))
         .with_state(state)
@@ -1494,6 +1495,44 @@ struct CatalogItem {
     id: Uuid,
     name: String,
     amount: i32,
+}
+
+async fn open_bills(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let rows = sqlx::query_as::<_, OpenBill>(
+        "SELECT b.id, b.table_label, COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total
+         FROM bills b
+         LEFT JOIN bill_lines bl ON bl.bill_id = b.id
+         WHERE b.company_id = $1 AND b.branch_id = $2 AND b.created_by = $3 AND b.status = 'open'
+         GROUP BY b.id
+         ORDER BY b.created_at",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(actor.user_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    Json(json!(rows.iter().map(|row| json!({
+        "id": row.id,
+        "table_label": row.table_label,
+        "total": row.total
+    })).collect::<Vec<_>>()))
+    .into_response()
+}
+
+#[derive(sqlx::FromRow)]
+struct OpenBill {
+    id: Uuid,
+    table_label: Option<String>,
+    total: i64,
 }
 
 async fn current_bill(State(state): State<AppState>, headers: HeaderMap) -> Response {

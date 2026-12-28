@@ -365,6 +365,51 @@ async fn a_second_table_counts_separately_after_the_first_is_closed() {
 }
 
 #[tokio::test]
+async fn two_open_tables_stay_separate_and_another_waiter_cannot_see_them() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let first = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let second = waiter(&app, &admin, &company, &branch, "otro").await;
+    let mut ids = Vec::new();
+    for table in ["Mesa 4", "Mesa 5"] {
+        let (_, bill) = call(
+            &app,
+            "POST",
+            "/api/v1/bills",
+            Some(&first),
+            Some(json!({"table_label": table})),
+        )
+        .await;
+        let id = bill["id"].as_str().unwrap().to_string();
+        let _ = call(
+            &app,
+            "POST",
+            &format!("/api/v1/bills/{id}/lines"),
+            Some(&first),
+            Some(json!({"product_id": burger, "quantity": 1})),
+        )
+        .await;
+        ids.push(id);
+    }
+    let (status, open) = call(&app, "GET", "/api/v1/bills/open", Some(&first), None).await;
+    assert_eq!(status, StatusCode::OK, "{open}");
+    assert_eq!(open.as_array().unwrap().len(), 2);
+    let (_, mesa4) = call(&app, "GET", &format!("/api/v1/bills/{}", ids[0]), Some(&first), None).await;
+    let (_, mesa5) = call(&app, "GET", &format!("/api/v1/bills/{}", ids[1]), Some(&first), None).await;
+    assert_eq!(mesa4["table_label"], "Mesa 4");
+    assert_eq!(mesa5["table_label"], "Mesa 5");
+    assert_eq!(mesa4["total"], json!(3500));
+    assert_eq!(mesa5["total"], json!(3500));
+    let (hidden, hidden_body) = call(&app, "GET", "/api/v1/bills/open", Some(&second), None).await;
+    assert_eq!(hidden, StatusCode::OK);
+    assert_eq!(hidden_body.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
 async fn cancelled_bill_does_not_count_and_a_card_number_is_rejected() {
     let _guard = lock().lock().await;
     let app = app().await;

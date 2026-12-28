@@ -204,6 +204,8 @@ async function floor() {
   const catalog = await api("GET", "/api/v1/catalog");
   let bill = await api("GET", "/api/v1/bills/current");
   screen("Cuenta", `
+    <div class="stack" id="open-bills"></div>
+    <button id="new-table" type="button">Nueva mesa</button>
     <label>Mesa<input id="table" value="Mostrador"></label>
     <div class="products" id="products"></div>
     <section class="ticket">
@@ -229,13 +231,14 @@ async function floor() {
     button.append(name, amount);
     button.onclick = async () => {
       try {
-        if (!bill.id || bill.status === "closed") {
+        if (!bill.id || bill.status === "closed" || bill.status === "none") {
           const table = document.querySelector("#table").value.trim() || "Mostrador";
           bill = await api("POST", "/api/v1/bills", { table_label: table });
         }
         await api("POST", `/api/v1/bills/${bill.id}/lines`, { product_id: item.id, quantity: 1 });
         bill = await api("GET", `/api/v1/bills/${bill.id}`);
         renderBill();
+        await renderOpen();
       } catch (error) {
         showError(error);
       }
@@ -259,7 +262,28 @@ async function floor() {
     const tableLabel = document.querySelector("#table-label");
     tableLabel.textContent = bill.table_label || "";
   }
+  async function renderOpen() {
+    const open = await api("GET", "/api/v1/bills/open");
+    const list = document.querySelector("#open-bills");
+    list.replaceChildren();
+    for (const item of open) {
+      const button = document.createElement("button");
+      button.textContent = (item.table_label || "Mesa") + " · " + money(item.total);
+      button.onclick = async () => {
+        bill = await api("GET", "/api/v1/bills/" + item.id);
+        document.querySelector("#table").value = bill.table_label || "";
+        renderBill();
+      };
+      list.append(button);
+    }
+  }
+  document.querySelector("#new-table").onclick = () => {
+    bill = { status: "none", lines: [], total: 0 };
+    renderBill();
+    document.querySelector("#table-label").textContent = "Nueva mesa";
+  };
   renderBill();
+  await renderOpen();
   document.querySelector("#close").onclick = async () => {
     if (!bill.id || bill.status === "closed") return;
     const operation = document.querySelector("#operation").value.trim();
@@ -271,6 +295,7 @@ async function floor() {
       bill = { status: "none", lines: [], total: 0 };
       renderBill();
       document.querySelector("#table-label").textContent = "Cuenta cerrada · " + money(closed.total);
+      await renderOpen();
     } catch (error) {
       showError(error);
     }

@@ -175,6 +175,15 @@ fn setup_keeps_user_names_out_of_html_templates() {
 }
 
 #[test]
+fn waiter_can_switch_open_tables_without_html_injection() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("/api/v1/bills/open"));
+    assert!(script.contains("Nueva mesa"));
+    assert!(script.contains("button.textContent"));
+    assert!(!script.contains("button.innerHTML"));
+}
+
+#[test]
 fn waiter_can_open_another_table_after_close() {
     let script = include_str!("../static/app.js");
     assert!(script.contains("bill.status === \"closed\""));
@@ -183,6 +192,7 @@ fn waiter_can_open_another_table_after_close() {
     assert!(script.contains("Cuenta cerrada"));
 }
 
+#[test]
 fn waiter_screen_shows_daily_quantities_without_html_interpolation() {
     let script = include_str!("../static/app.js");
     assert!(script.contains("report.lines"));

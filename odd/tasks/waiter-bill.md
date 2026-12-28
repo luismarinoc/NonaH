@@ -29,6 +29,7 @@ Check: the parent runs the suite and reports the observed result. The user is no
 - T4 S1 S5 parent done — Waiter screen at `/`. `cargo test --test waiter_screen -- --test-threads=1`: 2 passed, 0 failed, 2.12s. Bills still 4 passed.
 - T5 S1 S5 parent done — Admin setup screen. `cargo test --test waiter_screen -- --test-threads=1`: 4 passed, 0 failed, 3.92s. Identity 12 passed, 19.32s.
 - T6 S1 S3 S5 parent done — Second table after close. Bills 5 passed, 9.94s. Waiter screen 5 passed, 3.90s.
+- T7 S1 S2 S5 parent done — Several open tables stay separate. Bills 6 passed, 12.74s. Waiter screen 7 passed, 4.03s.
 
 ## Log
 
