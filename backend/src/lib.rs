@@ -116,6 +116,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/bills/current", get(current_bill))
         .route("/api/v1/bills/open", get(open_bills))
         .route("/api/v1/bills/today", get(todays_bills))
+        .route("/api/v1/kitchen/lines", get(kitchen_lines))
         .layer(middleware::from_fn(require_csrf))
         .fallback_service(ServeDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/static")))
         .with_state(state)
@@ -1778,6 +1779,52 @@ struct OpenBill {
     id: Uuid,
     table_label: Option<String>,
     total: i64,
+}
+
+async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return forbidden();
+    };
+    let authorized = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+            SELECT 1 FROM user_branches
+            WHERE user_id = $1 AND company_id = $2 AND branch_id = $3
+              AND role = 'kitchen' AND status = 'active'
+         )",
+    )
+    .bind(actor.user_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false);
+    if !authorized {
+        return forbidden();
+    }
+    let rows = sqlx::query_as::<_, (Uuid, Option<String>, String, i32)>(
+        "SELECT b.id, b.table_label, bl.name, bl.quantity
+         FROM bills b
+         JOIN bill_lines bl ON bl.bill_id = b.id
+         WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'open'
+         ORDER BY b.created_at, b.id, bl.name, bl.id",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    Json(json!(rows.iter().map(|(bill_id, table_label, name, quantity)| json!({
+        "bill_id": bill_id,
+        "table_label": table_label,
+        "name": name,
+        "quantity": quantity
+    })).collect::<Vec<_>>()))
+    .into_response()
 }
 
 async fn todays_bills(State(state): State<AppState>, headers: HeaderMap) -> Response {

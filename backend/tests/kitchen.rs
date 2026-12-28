@@ -1,0 +1,153 @@
+use std::sync::OnceLock;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use backend::{bootstrap_admin, migrate, reset_database, router, test_config};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
+use tower::ServiceExt;
+
+fn lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+async fn app() -> axum::Router {
+    let _ = dotenvy::from_path("../.env");
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    let pool = PgPoolOptions::new().max_connections(5).connect(&url).await.expect("connect");
+    migrate(&pool).await.expect("migrate");
+    reset_database(&pool).await.expect("reset");
+    bootstrap_admin(&pool, "admin", "temporary-pass-12", true).await.expect("bootstrap");
+    router(pool, test_config())
+}
+
+async fn call(app: &axum::Router, method: &str, uri: &str, cookie: Option<&str>, body: Option<Value>) -> (StatusCode, Value, Option<String>) {
+    let mut builder = Request::builder().method(method).uri(uri).header("x-nonah-request", "1");
+    if let Some(cookie) = cookie {
+        builder = builder.header("cookie", format!("nonah_session={cookie}"));
+    }
+    let request = if let Some(body) = body {
+        builder.header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    } else {
+        builder.body(Body::empty()).unwrap()
+    };
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let cookie = response.headers().get("set-cookie").and_then(|value| value.to_str().ok()).and_then(|value| value.split(';').next().and_then(|part| part.strip_prefix("nonah_session=")).map(str::to_string));
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let parsed = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap_or(Value::Null) };
+    (status, parsed, cookie)
+}
+
+async fn create_company(app: &axum::Router, admin: &str, code: &str) -> String {
+    let (status, body, _) = call(app, "POST", "/api/v1/companies", Some(admin), Some(json!({"code": code, "name": code}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["id"].as_str().unwrap().to_string()
+}
+
+async fn create_branch(app: &axum::Router, admin: &str, company: &str, code: &str) -> String {
+    let (status, body, _) = call(app, "POST", &format!("/api/v1/companies/{company}/branches"), Some(admin), Some(json!({"code": code, "name": code, "timezone": "America/Santiago"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["id"].as_str().unwrap().to_string()
+}
+
+async fn user(app: &axum::Router, admin: &str, company: &str, branch: &str, username: &str, role: &str) -> String {
+    let (status, body, _) = call(app, "POST", "/api/v1/users", Some(admin), Some(json!({"username": username, "temporary_password": "temporary-pass-12"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["id"].as_str().unwrap();
+    let (status, _, _) = call(app, "POST", "/api/v1/memberships", Some(admin), Some(json!({"user_id": id, "company_id": company, "role": "member"}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _, _) = call(app, "POST", "/api/v1/assignments", Some(admin), Some(json!({"user_id": id, "branch_id": branch, "role": role}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _, cookie) = call(app, "POST", "/api/v1/auth/login", None, Some(json!({"username": username, "password": "temporary-pass-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.unwrap();
+    let (status, _, _) = call(app, "POST", "/api/v1/auth/change-password", Some(&cookie), Some(json!({"current_password": "temporary-pass-12", "new_password": "changed-password-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    cookie
+}
+
+async fn activate(app: &axum::Router, cookie: &str, branch: &str) {
+    let (status, body, _) = call(app, "POST", "/api/v1/me/active-branch", Some(cookie), Some(json!({"branch_id": branch}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+async fn add_bill(app: &axum::Router, admin: &str, waiter: &str, company: &str, branch: &str, name: &str, table: &str) -> String {
+    let (status, product, _) = call(app, "POST", &format!("/api/v1/companies/{company}/products"), Some(admin), Some(json!({"name": name}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{product}");
+    let (status, _, _) = call(app, "POST", &format!("/api/v1/branches/{branch}/prices"), Some(admin), Some(json!({"product_id": product["id"], "amount": 2500}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, bill, _) = call(app, "POST", "/api/v1/bills", Some(waiter), Some(json!({"table_label": table}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{bill}");
+    let id = bill["id"].as_str().unwrap().to_string();
+    let (status, _, _) = call(app, "POST", &format!("/api/v1/bills/{id}/lines"), Some(waiter), Some(json!({"product_id": product["id"], "quantity": 2}))).await;
+    assert_eq!(status, StatusCode::OK);
+    id
+}
+
+#[tokio::test]
+async fn kitchen_sees_only_open_lines_in_its_active_branch_from_all_waiters() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let page = app.clone().oneshot(Request::builder().uri("/kitchen.html").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let html = page.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&html).contains("/kitchen.js"));
+    let (status, _, cookie) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username": "admin", "password": "temporary-pass-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let admin = cookie.unwrap();
+    let (status, _, _) = call(&app, "POST", "/api/v1/auth/change-password", Some(&admin), Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let other_branch = create_branch(&app, &admin, &company, "S02").await;
+    let other_company = create_company(&app, &admin, "E02").await;
+    let foreign_branch = create_branch(&app, &admin, &other_company, "S03").await;
+    let first = user(&app, &admin, &company, &branch, "first", "waiter").await;
+    let second = user(&app, &admin, &company, &branch, "second", "waiter").await;
+    let kitchen = user(&app, &admin, &company, &branch, "cook", "kitchen").await;
+    let other = user(&app, &admin, &company, &other_branch, "other", "waiter").await;
+    let foreign = user(&app, &admin, &other_company, &foreign_branch, "foreign", "waiter").await;
+    let (no_branch, body, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
+    assert_eq!(no_branch, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "FORBIDDEN");
+    activate(&app, &first, &branch).await;
+    activate(&app, &second, &branch).await;
+    activate(&app, &kitchen, &branch).await;
+    activate(&app, &other, &other_branch).await;
+    activate(&app, &foreign, &foreign_branch).await;
+    let first_id = add_bill(&app, &admin, &first, &company, &branch, "Sopa", "Mesa 1").await;
+    let second_id = add_bill(&app, &admin, &second, &company, &branch, "Pan", "Mesa 2").await;
+    let closed_id = add_bill(&app, &admin, &first, &company, &branch, "Postre", "Mesa 3").await;
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{closed_id}/close"), Some(&first), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    add_bill(&app, &admin, &other, &company, &other_branch, "Otro local", "Mesa 4").await;
+    add_bill(&app, &admin, &foreign, &other_company, &foreign_branch, "Otra empresa", "Mesa 5").await;
+    let (denied, body, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&first), None).await;
+    assert_eq!(denied, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "FORBIDDEN");
+    let (denied, body, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&admin), None).await;
+    assert_eq!(denied, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "FORBIDDEN");
+    let (status, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
+    assert_eq!(status, StatusCode::OK, "{lines}");
+    let lines = lines.as_array().expect("lines array");
+    assert_eq!(lines.len(), 2);
+    assert!(lines.contains(&json!({"bill_id": first_id, "table_label": "Mesa 1", "name": "Sopa", "quantity": 2})));
+    assert!(lines.contains(&json!({"bill_id": second_id, "table_label": "Mesa 2", "name": "Pan", "quantity": 2})));
+}
+
+#[test]
+fn kitchen_page_uses_safe_text_and_session_header() {
+    let html = include_str!("../static/kitchen.html");
+    let script = include_str!("../static/kitchen.js");
+    assert!(html.contains("/kitchen.js"));
+    assert!(html.contains("/kitchen.css"));
+    assert!(script.contains("/api/v1/kitchen/lines"));
+    assert!(script.contains("credentials: \"include\""));
+    assert!(script.contains("X-Nonah-Request"));
+    assert!(script.contains("textContent"));
+    assert!(!script.contains("innerHTML"));
+}
