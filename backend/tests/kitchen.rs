@@ -135,8 +135,8 @@ async fn kitchen_sees_only_open_lines_in_its_active_branch_from_all_waiters() {
     assert_eq!(status, StatusCode::OK, "{lines}");
     let lines = lines.as_array().expect("lines array");
     assert_eq!(lines.len(), 2);
-    assert!(lines.contains(&json!({"bill_id": first_id, "table_label": "Mesa 1", "name": "Sopa", "quantity": 2})));
-    assert!(lines.contains(&json!({"bill_id": second_id, "table_label": "Mesa 2", "name": "Pan", "quantity": 2})));
+    assert!(lines.contains(&json!({"bill_id": first_id, "table_label": "Mesa 1", "name": "Sopa", "quantity": 2, "note": ""})));
+    assert!(lines.contains(&json!({"bill_id": second_id, "table_label": "Mesa 2", "name": "Pan", "quantity": 2, "note": ""})));
 }
 
 #[test]

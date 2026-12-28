@@ -17,7 +17,7 @@ async function refresh() {
       table.textContent = line.table_label || "Sin mesa";
       const item = document.createElement("span");
       item.className = "item";
-      item.textContent = `${line.quantity} × ${line.name}`;
+      item.textContent = line.quantity + " × " + line.name + (line.note ? " (" + line.note + ")" : "");
       row.append(table, item);
       linesNode.append(row);
     }

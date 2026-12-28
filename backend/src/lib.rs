@@ -1804,12 +1804,12 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap) -> Res
     if !authorized {
         return forbidden();
     }
-    let rows = sqlx::query_as::<_, (Uuid, Option<String>, String, i32)>(
-        "SELECT b.id, b.table_label, bl.name, bl.quantity
+    let rows = sqlx::query_as::<_, (Uuid, Option<String>, String, i32, String)>(
+        "SELECT b.id, b.table_label, bl.name, bl.quantity, bl.note
          FROM bills b
          JOIN bill_lines bl ON bl.bill_id = b.id
          WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'open'
-         ORDER BY b.created_at, b.id, bl.name, bl.id",
+         ORDER BY b.created_at, b.id, bl.name, bl.note, bl.id",
     )
     .bind(company_id)
     .bind(branch_id)
@@ -1818,11 +1818,12 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap) -> Res
     let Ok(rows) = rows else {
         return internal();
     };
-    Json(json!(rows.iter().map(|(bill_id, table_label, name, quantity)| json!({
+    Json(json!(rows.iter().map(|(bill_id, table_label, name, quantity, note)| json!({
         "bill_id": bill_id,
         "table_label": table_label,
         "name": name,
-        "quantity": quantity
+        "quantity": quantity,
+        "note": note
     })).collect::<Vec<_>>()))
     .into_response()
 }
