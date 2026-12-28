@@ -472,6 +472,58 @@ async fn repeating_a_product_adds_quantity_and_logout_revokes_the_session() {
 }
 
 #[tokio::test]
+async fn removing_one_unit_after_price_change_removes_only_one_unit() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let item = product(&app, &admin, &company, &branch, "Item", 100).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "owner").await;
+    let (_, bill) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({}))).await;
+    let id = bill["id"].as_str().unwrap();
+    let line = format!("/api/v1/bills/{id}/lines");
+    let _ = call(
+        &app,
+        "POST",
+        &line,
+        Some(&waiter),
+        Some(json!({"product_id": item, "quantity": 1})),
+    )
+    .await;
+    let (priced, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/branches/{branch}/prices"),
+        Some(&admin),
+        Some(json!({"product_id": item, "amount": 200})),
+    )
+    .await;
+    assert_eq!(priced, StatusCode::CREATED);
+    let (_, added) = call(
+        &app,
+        "POST",
+        &line,
+        Some(&waiter),
+        Some(json!({"product_id": item, "quantity": 1})),
+    )
+    .await;
+    assert_eq!(added["total"], json!(300));
+    let (status, removed) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines/remove"),
+        Some(&waiter),
+        Some(json!({"product_id": item})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{removed}");
+    assert_eq!(removed["lines"].as_array().unwrap().len(), 1, "{removed}");
+    assert_eq!(removed["lines"][0]["quantity"], json!(1));
+    assert_eq!(removed["total"], json!(100));
+}
+
+#[tokio::test]
 async fn another_waiter_cannot_remove_a_unit_from_my_bill() {
     let _guard = lock().lock().await;
     let app = app().await;

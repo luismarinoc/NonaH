@@ -1190,18 +1190,33 @@ async fn remove_line(
     if !open {
         return not_found();
     }
-    let _ = sqlx::query(
-        "UPDATE bill_lines SET quantity = quantity - 1 WHERE bill_id = $1 AND product_id = $2 AND quantity > 0",
+    let target = sqlx::query_as::<_, (Uuid, i32)>(
+        "SELECT id, quantity FROM bill_lines
+         WHERE bill_id = $1 AND product_id = $2 AND quantity > 0
+         ORDER BY unit_amount DESC, id
+         LIMIT 1",
     )
     .bind(bill_id)
     .bind(body.product_id)
-    .execute(&state.pool)
+    .fetch_optional(&state.pool)
     .await;
-    let _ = sqlx::query("DELETE FROM bill_lines WHERE bill_id = $1 AND product_id = $2 AND quantity <= 0")
-        .bind(bill_id)
-        .bind(body.product_id)
-        .execute(&state.pool)
-        .await;
+    let Ok(Some((line_id, quantity))) = target else {
+        return bill_summary(&state, bill_id, None).await;
+    };
+    let changed = if quantity == 1 {
+        sqlx::query("DELETE FROM bill_lines WHERE id = $1")
+            .bind(line_id)
+            .execute(&state.pool)
+            .await
+    } else {
+        sqlx::query("UPDATE bill_lines SET quantity = quantity - 1 WHERE id = $1")
+            .bind(line_id)
+            .execute(&state.pool)
+            .await
+    };
+    if changed.is_err() {
+        return internal();
+    }
     bill_summary(&state, bill_id, None).await
 }
 
