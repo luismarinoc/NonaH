@@ -32,6 +32,8 @@ Check: the parent runs the suite and reports the observed result. The user is no
 - T7 S1 S2 S5 parent done — Several open tables stay separate. Bills 6 passed, 12.74s. Waiter screen 7 passed, 4.03s.
 - T8 S1 S2 S5 parent done — Repeat adds quantity, one unit can be removed, logout revokes the session. Bills 7 passed, 14.51s. Identity 12 passed, 19.46s. Waiter screen 7 passed, 4.01s.
 - T9 S1 S2 S5 parent done — Author can void a closed bill; it leaves the day total. Another waiter cannot. Bills 10 passed, 22.03s.
+- T10 S1 parent in_progress — Optional line note, shown as text. Worker on feature/line-notes.
+- T11 S1 parent in_progress — Kitchen list of open lines for the active branch. Worker on feature/kitchen.
 
 ## Log
 
