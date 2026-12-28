@@ -164,6 +164,15 @@ function setupScreen() {
     const list = document.querySelector("#existing");
     list.replaceChildren();
     for (const company of companies) {
+      const add = document.createElement("button");
+      add.textContent = "Sucursal en " + company.name;
+      add.onclick = () => {
+        state.companyId = company.id;
+        state.branchId = null;
+        note.textContent = add.textContent;
+        document.querySelector("#branch").hidden = false;
+      };
+      list.append(add);
       const branches = await api("GET", "/api/v1/companies/" + company.id + "/branches");
       for (const branch of branches) {
         const button = document.createElement("button");
@@ -172,6 +181,7 @@ function setupScreen() {
           state.companyId = company.id;
           state.branchId = branch.id;
           note.textContent = button.textContent;
+          document.querySelector("#branch").hidden = false;
           showBranchTools();
         };
         list.append(button);
