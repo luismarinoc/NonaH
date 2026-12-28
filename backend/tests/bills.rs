@@ -275,7 +275,7 @@ async fn waiter_closes_a_bill_and_the_day_shows_quantities_and_total() {
         Some(json!({"product_id": burger, "quantity": 2, "amount": 1})),
     )
     .await;
-    assert_eq!(line, StatusCode::CREATED);
+    assert_eq!(line, StatusCode::OK);
     let (line, _) = call(
         &app,
         "POST",
@@ -284,7 +284,7 @@ async fn waiter_closes_a_bill_and_the_day_shows_quantities_and_total() {
         Some(json!({"product_id": drink, "quantity": 1})),
     )
     .await;
-    assert_eq!(line, StatusCode::CREATED);
+    assert_eq!(line, StatusCode::OK);
 
     let (closed, closed_body) = call(
         &app,
@@ -407,6 +407,68 @@ async fn two_open_tables_stay_separate_and_another_waiter_cannot_see_them() {
     let (hidden, hidden_body) = call(&app, "GET", "/api/v1/bills/open", Some(&second), None).await;
     assert_eq!(hidden, StatusCode::OK);
     assert_eq!(hidden_body.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn repeating_a_product_adds_quantity_and_logout_revokes_the_session() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let (_, bill) = call(
+        &app,
+        "POST",
+        "/api/v1/bills",
+        Some(&waiter),
+        Some(json!({"table_label": "Mesa 4"})),
+    )
+    .await;
+    let id = bill["id"].as_str().unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines"),
+        Some(&waiter),
+        Some(json!({"product_id": burger, "quantity": 1})),
+    )
+    .await;
+    let (added, body) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines"),
+        Some(&waiter),
+        Some(json!({"product_id": burger, "quantity": 1})),
+    )
+    .await;
+    assert_eq!(added, StatusCode::OK, "{body}");
+    assert_eq!(body["lines"][0]["quantity"], 2);
+    assert_eq!(body["total"], json!(7000));
+    let (removed, removed_body) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines/remove"),
+        Some(&waiter),
+        Some(json!({"product_id": burger})),
+    )
+    .await;
+    assert_eq!(removed, StatusCode::OK, "{removed_body}");
+    assert_eq!(removed_body["lines"][0]["quantity"], 1);
+    assert_eq!(removed_body["total"], json!(3500));
+    let (logged_out, _) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/logout",
+        Some(&waiter),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(logged_out, StatusCode::OK);
+    let (denied, denied_body) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    assert_eq!(denied, StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&denied_body), Some("SESSION_REVOKED"));
 }
 
 #[tokio::test]

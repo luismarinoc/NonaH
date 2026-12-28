@@ -85,6 +85,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/health", get(health))
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/change-password", post(change_password))
+        .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/companies", post(create_company).get(list_companies))
         .route("/api/v1/companies/{id}", get(get_company))
         .route("/api/v1/companies/{id}/branches", post(create_branch))
@@ -102,6 +103,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/bills", post(open_bill))
         .route("/api/v1/bills/{id}", get(get_bill))
         .route("/api/v1/bills/{id}/lines", post(add_line))
+        .route("/api/v1/bills/{id}/lines/remove", post(remove_line))
         .route("/api/v1/bills/{id}/close", post(close_bill))
         .route("/api/v1/bills/{id}/cancel", post(cancel_bill))
         .route("/api/v1/reports/day", get(day_report))
@@ -1134,28 +1136,100 @@ async fn add_line(
     let Ok(Some((name, unit_amount))) = price else {
         return not_found();
     };
-    let line_id = Uuid::new_v4();
-    let inserted = sqlx::query(
-        "INSERT INTO bill_lines (id, bill_id, product_id, name, quantity, unit_amount)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+    let updated = sqlx::query(
+        "UPDATE bill_lines SET quantity = quantity + $3 WHERE bill_id = $1 AND product_id = $2",
     )
-    .bind(line_id)
     .bind(bill_id)
     .bind(body.product_id)
-    .bind(&name)
     .bind(body.quantity)
-    .bind(unit_amount)
     .execute(&state.pool)
     .await;
-    if inserted.is_err() {
+    let Ok(updated) = updated else {
         return internal();
+    };
+    if updated.rows_affected() == 0 {
+        let inserted = sqlx::query(
+            "INSERT INTO bill_lines (id, bill_id, product_id, name, quantity, unit_amount)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(bill_id)
+        .bind(body.product_id)
+        .bind(&name)
+        .bind(body.quantity)
+        .bind(unit_amount)
+        .execute(&state.pool)
+        .await;
+        if inserted.is_err() {
+            return internal();
+        }
     }
-    created(json!({
-        "id": line_id,
-        "name": name,
-        "quantity": body.quantity,
-        "unit_amount": unit_amount
-    }))
+    bill_summary(&state, bill_id, None).await
+}
+
+#[derive(Deserialize)]
+struct RemoveLineBody {
+    product_id: Uuid,
+}
+
+async fn remove_line(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bill_id): Path<Uuid>,
+    Json(body): Json<RemoveLineBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let open = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+            SELECT 1 FROM bills
+            WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND status = 'open'
+         )",
+    )
+    .bind(bill_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false);
+    if !open {
+        return not_found();
+    }
+    let _ = sqlx::query(
+        "UPDATE bill_lines SET quantity = quantity - 1 WHERE bill_id = $1 AND product_id = $2 AND quantity > 0",
+    )
+    .bind(bill_id)
+    .bind(body.product_id)
+    .execute(&state.pool)
+    .await;
+    let _ = sqlx::query("DELETE FROM bill_lines WHERE bill_id = $1 AND product_id = $2 AND quantity <= 0")
+        .bind(bill_id)
+        .bind(body.product_id)
+        .execute(&state.pool)
+        .await;
+    bill_summary(&state, bill_id, None).await
+}
+
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(actor) = actor(&state, &headers).await else {
+        return revoked();
+    };
+    let _ = sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL")
+        .bind(actor.session_id)
+        .execute(&state.pool)
+        .await;
+    let mut response = Json(json!({ "logged_out": true })).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        "nonah_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
+            .parse()
+            .unwrap(),
+    );
+    response
 }
 
 #[derive(Deserialize)]
@@ -1371,7 +1445,7 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
     .await
     .unwrap_or(0);
     let lines = sqlx::query_as::<_, BillLineRow>(
-        "SELECT name, quantity, unit_amount FROM bill_lines WHERE bill_id = $1 ORDER BY name",
+        "SELECT product_id, name, quantity, unit_amount FROM bill_lines WHERE bill_id = $1 ORDER BY name",
     )
     .bind(bill_id)
     .fetch_all(&state.pool)
@@ -1384,6 +1458,7 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
         "total": total,
         "operation_number": operation_number.or(stored_number),
         "lines": lines.iter().map(|line| json!({
+            "product_id": line.product_id,
             "name": line.name,
             "quantity": line.quantity,
             "unit_amount": line.unit_amount
@@ -1394,6 +1469,7 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
 
 #[derive(sqlx::FromRow)]
 struct BillLineRow {
+    product_id: Uuid,
     name: String,
     quantity: i32,
     unit_amount: i32,

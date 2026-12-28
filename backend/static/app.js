@@ -215,7 +215,9 @@ async function floor() {
       <label>Nº operación<input id="operation" inputmode="numeric" autocomplete="off"></label>
       <div class="stack">
         <button class="primary" id="close" type="button">Cerrar cuenta</button>
+        <button id="cancel" type="button">Anular mesa</button>
         <button id="day" type="button">Ver el día</button>
+        <button id="logout" type="button">Salir</button>
         <p class="error"></p>
         <p id="day-total"></p>
       </div>
@@ -255,7 +257,15 @@ async function floor() {
       label.textContent = line.quantity + " " + line.name;
       const value = document.createElement("span");
       value.textContent = money(line.quantity * line.unit_amount);
-      row.append(label, value);
+      const less = document.createElement("button");
+      less.type = "button";
+      less.textContent = "−";
+      less.onclick = async () => {
+        bill = await api("POST", "/api/v1/bills/" + bill.id + "/lines/remove", { product_id: line.product_id });
+        renderBill();
+        await renderOpen();
+      };
+      row.append(label, value, less);
       lines.append(row);
     }
     document.querySelector("#total").textContent = money(bill.total || 0);
@@ -299,6 +309,26 @@ async function floor() {
     } catch (error) {
       showError(error);
     }
+  };
+  document.querySelector("#cancel").onclick = async () => {
+    if (!bill.id || bill.status !== "open") return;
+    try {
+      await api("POST", "/api/v1/bills/" + bill.id + "/cancel", {});
+      bill = { status: "none", lines: [], total: 0 };
+      renderBill();
+      document.querySelector("#table-label").textContent = "Mesa anulada";
+      await renderOpen();
+    } catch (error) {
+      showError(error);
+    }
+  };
+  document.querySelector("#logout").onclick = async () => {
+    try {
+      await api("POST", "/api/v1/auth/logout", {});
+    } catch (error) {
+      showError(error);
+    }
+    loginScreen();
   };
   document.querySelector("#day").onclick = async () => {
     const report = await api("GET", "/api/v1/reports/day");
