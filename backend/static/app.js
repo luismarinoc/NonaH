@@ -93,6 +93,7 @@ function passwordScreen() {
 function setupScreen() {
   const state = { companyId: null, branchId: null };
   screen("Local", `
+    <div class="stack" id="existing"></div>
     <form id="company" class="stack">
       <label>Empresa<input name="name" required></label>
       <button class="primary" type="submit">Crear empresa</button>
@@ -111,9 +112,49 @@ function setupScreen() {
       <label>Contraseña temporal<input name="password" type="password" minlength="12" required></label>
       <button class="primary" type="submit">Crear garzón</button>
     </form>
+    <button id="branch-day" type="button" hidden>Ver el día</button>
+    <div id="day-box"></div>
     <p id="setup-note"></p>
     <p class="error"></p>`);
   const note = document.querySelector("#setup-note");
+  function showBranchTools() {
+    document.querySelector("#product").hidden = false;
+    document.querySelector("#waiter").hidden = false;
+    document.querySelector("#branch-day").hidden = false;
+  }
+  async function loadExisting() {
+    const companies = await api("GET", "/api/v1/companies");
+    const list = document.querySelector("#existing");
+    list.replaceChildren();
+    for (const company of companies) {
+      const branches = await api("GET", "/api/v1/companies/" + company.id + "/branches");
+      for (const branch of branches) {
+        const button = document.createElement("button");
+        button.textContent = company.name + " · " + branch.name;
+        button.onclick = () => {
+          state.companyId = company.id;
+          state.branchId = branch.id;
+          note.textContent = button.textContent;
+          showBranchTools();
+        };
+        list.append(button);
+      }
+    }
+  }
+  loadExisting().catch(showError);
+  document.querySelector("#branch-day").onclick = async () => {
+    const report = await api("GET", "/api/v1/branches/" + state.branchId + "/day");
+    const box = document.querySelector("#day-box");
+    box.replaceChildren();
+    const summary = document.createElement("p");
+    summary.textContent = money(report.total);
+    box.append(summary);
+    for (const line of report.lines || []) {
+      const row = document.createElement("p");
+      row.textContent = line.quantity + " " + line.name;
+      box.append(row);
+    }
+  };
   document.querySelector("#company").onsubmit = async (event) => {
     event.preventDefault();
     try {
@@ -137,8 +178,8 @@ function setupScreen() {
       });
       state.branchId = branch.id;
       note.textContent = "Sucursal lista.";
-      document.querySelector("#product").hidden = false;
-      document.querySelector("#waiter").hidden = false;
+      showBranchTools();
+      await loadExisting();
     } catch (error) {
       showError(error);
     }

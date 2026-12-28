@@ -202,6 +202,123 @@ fn waiter_screen_shows_daily_quantities_without_html_interpolation() {
 }
 
 #[tokio::test]
+async fn admin_sees_an_existing_local_and_a_waiter_cannot_read_its_day() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (status, _, cookie) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "admin", "password": "temporary-pass-12"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/auth/change-password",
+        Some(&cookie),
+        Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"})),
+    )
+    .await;
+    let (_, company, _) = call(
+        &app,
+        "POST",
+        "/api/v1/companies",
+        Some(&cookie),
+        Some(json!({"code": "Nona", "name": "Nona"})),
+    )
+    .await;
+    let company_id = company["id"].as_str().unwrap();
+    let (_, branch, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/companies/{company_id}/branches"),
+        Some(&cookie),
+        Some(json!({"code": "Sala", "name": "Sala", "timezone": "America/Santiago"})),
+    )
+    .await;
+    let branch_id = branch["id"].as_str().unwrap();
+    let (listed, companies, _) = call(&app, "GET", "/api/v1/companies", Some(&cookie), None).await;
+    assert_eq!(listed, StatusCode::OK);
+    assert!(companies.as_array().unwrap().iter().any(|item| item["name"] == "Nona"));
+    let (branches_status, branches, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/companies/{company_id}/branches"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(branches_status, StatusCode::OK);
+    assert_eq!(branches[0]["name"], "Sala");
+    let (_, user, _) = call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(&cookie),
+        Some(json!({"username": "mesa", "temporary_password": "temporary-pass-12"})),
+    )
+    .await;
+    let user_id = user["id"].as_str().unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/memberships",
+        Some(&cookie),
+        Some(json!({"user_id": user_id, "company_id": company_id, "role": "member"})),
+    )
+    .await;
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/assignments",
+        Some(&cookie),
+        Some(json!({"user_id": user_id, "branch_id": branch_id, "role": "waiter"})),
+    )
+    .await;
+    let (_, _, waiter) = call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": "mesa", "password": "temporary-pass-12"})),
+    )
+    .await;
+    let waiter = waiter.unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/auth/change-password",
+        Some(&waiter),
+        Some(json!({"current_password": "temporary-pass-12", "new_password": "changed-password-12"})),
+    )
+    .await;
+    let (denied, denied_body, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/branches/{branch_id}/day"),
+        Some(&waiter),
+        None,
+    )
+    .await;
+    assert_eq!(denied, StatusCode::FORBIDDEN);
+    assert_eq!(denied_body["error"]["code"], "FORBIDDEN");
+    let (day_status, day, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/branches/{branch_id}/day"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(day_status, StatusCode::OK);
+    assert_eq!(day["total"], json!(0));
+}
+
+#[tokio::test]
 async fn waiter_screen_is_served_and_has_no_card_field() {
     let _guard = lock().lock().await;
     let app = app().await;

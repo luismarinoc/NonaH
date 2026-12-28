@@ -88,7 +88,8 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/companies", post(create_company).get(list_companies))
         .route("/api/v1/companies/{id}", get(get_company))
-        .route("/api/v1/companies/{id}/branches", post(create_branch))
+        .route("/api/v1/companies/{id}/branches", post(create_branch).get(list_branches))
+        .route("/api/v1/branches/{id}/day", get(branch_day))
         .route("/api/v1/users", post(create_user).get(find_user))
         .route("/api/v1/memberships", post(create_membership))
         .route("/api/v1/memberships/revoke", post(revoke_membership))
@@ -321,7 +322,89 @@ async fn list_companies(State(state): State<AppState>, headers: HeaderMap) -> Re
     if !actor.is_platform_admin {
         return forbidden();
     }
-    Json(json!([])).into_response()
+    let rows = sqlx::query_as::<_, CompanyRow>("SELECT id, code, name FROM companies WHERE status = 'active' ORDER BY name")
+        .fetch_all(&state.pool)
+        .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    Json(json!(rows.iter().map(|company| json!({
+        "id": company.id,
+        "code": company.code,
+        "name": company.name
+    })).collect::<Vec<_>>()))
+    .into_response()
+}
+
+async fn list_branches(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(company_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    let rows = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id, name FROM branches WHERE company_id = $1 AND status = 'active' ORDER BY name",
+    )
+    .bind(company_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    Json(json!(rows.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()))
+        .into_response()
+}
+
+async fn branch_day(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(branch_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    let branch = sqlx::query_as::<_, (Uuid,)>("SELECT company_id FROM branches WHERE id = $1 AND status = 'active'")
+        .bind(branch_id)
+        .fetch_optional(&state.pool)
+        .await;
+    let Ok(Some((company_id,))) = branch else {
+        return not_found();
+    };
+    let rows = sqlx::query_as::<_, ReportLine>(
+        "SELECT bl.name, sum(bl.quantity)::int AS quantity, sum(bl.quantity * bl.unit_amount)::bigint AS amount
+         FROM bills b
+         JOIN bill_lines bl ON bl.bill_id = b.id
+         JOIN branches br ON br.id = b.branch_id
+         WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'closed'
+           AND (b.closed_at AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date
+         GROUP BY bl.name
+         ORDER BY bl.name",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    let total: i64 = rows.iter().map(|line| line.amount).sum();
+    Json(json!({
+        "total": total,
+        "lines": rows.iter().map(|line| json!({
+            "name": line.name,
+            "quantity": line.quantity,
+            "amount": line.amount
+        })).collect::<Vec<_>>()
+    }))
+    .into_response()
 }
 
 async fn get_company(
