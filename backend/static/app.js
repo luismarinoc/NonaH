@@ -30,8 +30,36 @@ function money(amount) {
   return new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP", maximumFractionDigits: 0 }).format(amount);
 }
 
-function screen(title, body) {
-  app.innerHTML = `<h1>${title}</h1>${body}`;
+function screen(title, body, options = {}) {
+  app.replaceChildren();
+  const shell = document.createElement("div");
+  shell.className = "shell";
+  const header = document.createElement("header");
+  header.className = "top";
+  if (options.back) {
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "back";
+    back.textContent = options.backLabel || "Volver";
+    back.onclick = options.back;
+    header.append(back);
+  }
+  const titles = document.createElement("div");
+  if (options.eyebrow) {
+    const eye = document.createElement("p");
+    eye.className = "eyebrow";
+    eye.textContent = options.eyebrow;
+    titles.append(eye);
+  }
+  const heading = document.createElement("h1");
+  heading.textContent = title;
+  titles.append(heading);
+  header.append(titles);
+  const panel = document.createElement("section");
+  panel.className = "panel";
+  panel.innerHTML = body;
+  shell.append(header, panel);
+  app.append(shell);
 }
 
 function showError(error) {
@@ -115,7 +143,7 @@ function setupScreen() {
   }
 
   function choosePlace() {
-    screen("Eleg\u00ed el local", `<div class="stack" id="locals"></div>`);
+    screen("Elige el local", `<div class="stack" id="locals"></div>`);
     const list = document.querySelector("#locals");
     for (const place of state.places) {
       const button = document.createElement("button");
@@ -171,8 +199,7 @@ function setupScreen() {
         <label>Empresa<input name="name" required></label>
         <button class="primary" type="submit">Continuar</button>
       </form>
-      <p class="error"></p>`);
-    document.querySelector("main").prepend(back("Volver", localsHome));
+      <p class="error"></p>`, { back: () => enterAdmin(), backLabel: "Volver" });
     document.querySelector("#company").onsubmit = async (event) => {
       event.preventDefault();
       try {
@@ -188,11 +215,10 @@ function setupScreen() {
   function newBranch(company) {
     screen("Nueva sucursal", `
       <form id="branch" class="stack">
-        <label>Sucursal<input name="name" required></label>
+        <label>Nombre de la sucursal<input name="name" required></label>
         <button class="primary" type="submit">Crear sucursal</button>
       </form>
-      <p class="error"></p>`);
-    document.querySelector("main").prepend(back("Volver", localsHome));
+      <p class="error"></p>`, { back: () => enterAdmin(), backLabel: "Volver", eyebrow: company.name });
     document.querySelector("#branch").onsubmit = async (event) => {
       event.preventDefault();
       try {
@@ -214,15 +240,10 @@ function setupScreen() {
     state.branchId = branch.id;
     state.companyName = company.name;
     state.branchName = branch.name;
-    screen(branch.name, `<p id="place"></p><nav id="local-nav"></nav><p class="error"></p>`);
-    document.querySelector("#place").textContent = company.name;
     const leave = state.places.length > 1
-      ? back("Cambiar local", choosePlace)
-      : back("Salir", async () => {
-          await api("POST", "/api/v1/auth/logout", {});
-          loginScreen();
-        });
-    document.querySelector("main").prepend(leave);
+      ? { back: choosePlace, backLabel: "Cambiar local" }
+      : { back: async () => { await api("POST", "/api/v1/auth/logout", {}); loginScreen(); }, backLabel: "Salir" };
+    screen(branch.name, `<nav id="local-nav"></nav><p class="error"></p>`, { ...leave, eyebrow: company.name });
     const nav = document.querySelector("#local-nav");
     for (const item of [
       ["Carta", () => menuScreen()],
@@ -238,8 +259,7 @@ function setupScreen() {
   }
 
   async function menuScreen() {
-    screen("Carta", `<div id="priced"></div><form id="product" class="stack"><label>Producto<input name="name" required></label><label>Precio<input name="amount" inputmode="numeric" required></label><button class="primary" type="submit">Agregar</button></form><p class="error"></p>`);
-    document.querySelector("main").prepend(back(state.branchName, () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName })));
+    screen("Carta", `<div id="priced"></div><form id="product" class="stack"><label>Producto<input name="name" required></label><label>Precio<input name="amount" inputmode="numeric" required></label><button class="primary" type="submit">Agregar</button></form><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", eyebrow: state.companyName + " \u00b7 " + state.branchName });
     await loadProducts();
     document.querySelector("#product").onsubmit = async (event) => {
       event.preventDefault();
@@ -277,16 +297,32 @@ function setupScreen() {
   }
 
   async function staffScreen() {
-    screen("Personal", `<div id="staff"></div><form id="waiter" class="stack"><label>Rol<select name="role"><option value="waiter">Garz\u00f3n</option><option value="kitchen">Cocina</option></select></label><label>Usuario<input name="username" autocomplete="off" required></label><label>Contrase\u00f1a temporal<input name="password" type="password" minlength="12" required></label><button class="primary" type="submit">Crear</button></form><p class="error"></p>`);
-    document.querySelector("main").prepend(back(state.branchName, () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName })));
+    screen("Personal", `<div id="staff"></div><form id="waiter" class="stack"><label>Sucursal<select id="staff-branch" name="branch_id" required></select></label><label>Rol<select name="role"><option value="waiter">Garz\u00f3n</option><option value="kitchen">Cocina</option></select></label><label>Usuario<input name="username" autocomplete="off" required></label><label>Contrase\u00f1a temporal<input name="password" type="password" minlength="12" required></label><button class="primary" type="submit">Crear</button></form><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", eyebrow: state.companyName });
+    const branchSelect = document.querySelector("#staff-branch");
+    const branches = await api("GET", "/api/v1/companies/" + state.companyId + "/branches");
+    for (const branch of branches) {
+      const option = document.createElement("option");
+      option.value = branch.id;
+      option.textContent = branch.name;
+      if (branch.id === state.branchId) option.selected = true;
+      branchSelect.append(option);
+    }
+    branchSelect.onchange = () => {
+      state.branchId = branchSelect.value;
+      const chosen = branches.find((branch) => branch.id === state.branchId);
+      state.branchName = chosen ? chosen.name : state.branchName;
+      loadStaff();
+    };
     await loadStaff();
     document.querySelector("#waiter").onsubmit = async (event) => {
       event.preventDefault();
       const form = new FormData(event.target);
+      const branchId = form.get("branch_id");
       try {
         const user = await api("POST", "/api/v1/users", { username: form.get("username"), temporary_password: form.get("password") });
         await api("POST", "/api/v1/memberships", { user_id: user.id, company_id: state.companyId, role: "member" });
-        await api("POST", "/api/v1/assignments", { user_id: user.id, branch_id: state.branchId, role: form.get("role") });
+        await api("POST", "/api/v1/assignments", { user_id: user.id, branch_id: branchId, role: form.get("role") });
+        state.branchId = branchId;
         event.target.reset();
         await loadStaff();
       } catch (error) {
@@ -317,8 +353,7 @@ function setupScreen() {
   }
 
   async function dayScreen() {
-    screen("D\u00eda", `<div id="day-box"></div><p class="error"></p>`);
-    document.querySelector("main").prepend(back(state.branchName, () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName })));
+    screen("D\u00eda", `<div id="day-box"></div><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", eyebrow: state.companyName + " \u00b7 " + state.branchName });
     const report = await api("GET", "/api/v1/branches/" + state.branchId + "/day");
     const box = document.querySelector("#day-box");
     const summary = document.createElement("p");
