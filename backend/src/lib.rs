@@ -1160,11 +1160,11 @@ async fn branch_products(
         return not_found();
     };
     let rows = sqlx::query_as::<_, CatalogItem>(
-        "SELECT p.id, p.name, COALESCE(bp.amount, 0) AS amount
+        "SELECT p.id, p.name, COALESCE(bp.amount, 0) AS amount, p.category, p.category_sort
          FROM products p
          LEFT JOIN branch_prices bp ON bp.product_id = p.id AND bp.branch_id = $2
          WHERE p.company_id = $1 AND p.status = 'active'
-         ORDER BY p.name",
+         ORDER BY p.category_sort, p.name",
     )
     .bind(company_id)
     .bind(branch_id)
@@ -1780,11 +1780,11 @@ async fn catalog(State(state): State<AppState>, headers: HeaderMap) -> Response 
         return revoked();
     };
     let rows = sqlx::query_as::<_, CatalogItem>(
-        "SELECT p.id, p.name, bp.amount
+        "SELECT p.id, p.name, bp.amount, p.category, p.category_sort
          FROM products p
          JOIN branch_prices bp ON bp.product_id = p.id AND bp.branch_id = $2
          WHERE p.company_id = $1 AND p.status = 'active'
-         ORDER BY p.name",
+         ORDER BY p.category_sort, p.name",
     )
     .bind(company_id)
     .bind(branch_id)
@@ -1796,7 +1796,9 @@ async fn catalog(State(state): State<AppState>, headers: HeaderMap) -> Response 
     Json(json!(rows.iter().map(|item| json!({
         "id": item.id,
         "name": item.name,
-        "amount": item.amount
+        "amount": item.amount,
+        "category": item.category,
+        "category_sort": item.category_sort
     })).collect::<Vec<_>>()))
     .into_response()
 }
@@ -1806,6 +1808,8 @@ struct CatalogItem {
     id: Uuid,
     name: String,
     amount: i32,
+    category: String,
+    category_sort: i32,
 }
 
 async fn open_bills(State(state): State<AppState>, headers: HeaderMap) -> Response {

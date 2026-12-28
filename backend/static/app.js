@@ -68,6 +68,7 @@ function screen(title, body, options = {}) {
   header.append(titles);
   const panel = document.createElement("section");
   panel.className = "panel";
+  if (options.panelClass) panel.classList.add(options.panelClass);
   panel.innerHTML = body;
   shell.append(header, panel);
   app.append(shell);
@@ -320,7 +321,6 @@ function setupScreen() {
       ["Carta", () => menuScreen()],
       ["Personal", () => staffScreen()],
       ["D\u00eda", () => dayScreen()],
-      ["Otra sucursal", () => newBranch(company)],
     ]) {
       const button = document.createElement("button");
       button.textContent = item[0];
@@ -465,41 +465,57 @@ async function floor() {
   const catalog = await api("GET", "/api/v1/catalog");
   let bill = await api("GET", "/api/v1/bills/current");
   screen("Cuenta", `
-    <div class="stack" id="open-bills"></div>
-    <button id="new-table" type="button">Nueva mesa</button>
-    <label>Mesa<input id="table" value="Mostrador"></label>
-    <label>Nota para el siguiente producto<input id="line-note" maxlength="80" autocomplete="off" placeholder="Ej. sin cebolla"></label>
-    <div class="products" id="products"></div>
-    <section class="ticket">
-      <p id="table-label"></p>
-      <div id="lines"></div>
-      <p class="total" id="total"></p>
-      <label>Nº operación<input id="operation" inputmode="numeric" autocomplete="off"></label>
-      <div class="stack">
+    <div class="sell">
+      <div class="catalog-side">
+        <div class="open-bills" id="open-bills"></div>
+        <div class="categories" id="categories"></div>
+        <div class="products" id="products"></div>
+      </div>
+      <section class="ticket">
+        <label>Mesa<input id="table" value="Mostrador"></label>
+        <p id="table-label"></p>
+        <div id="lines"></div>
+        <p class="total" id="total"></p>
+        <label>Nota<input id="line-note" maxlength="80" autocomplete="off" placeholder="Sin cebolla"></label>
+        <label>Nº operación<input id="operation" inputmode="numeric" autocomplete="off"></label>
         <button class="primary" id="close" type="button">Cerrar cuenta</button>
-        <button id="cancel" type="button">Anular mesa</button>
-        <button id="day" type="button">Ver el día</button>
-        <button id="logout" type="button">Salir</button>
+        <div class="quiet">
+          <button id="new-table" type="button">Nueva mesa</button>
+          <button id="cancel" type="button">Anular mesa</button>
+          <button id="day" type="button">Día</button>
+        </div>
         <p class="error"></p>
         <p id="day-total"></p>
-      </div>
-    </section>`, {
+      </section>
+    </div>`, {
+    panelClass: "selling",
     back: async () => {
       await api("POST", "/api/v1/auth/logout", {});
       loginScreen();
     },
     backLabel: "Salir",
   });
-  const products = document.querySelector("#products");
+  const groups = new Map();
   for (const item of catalog) {
-    const button = document.createElement("button");
-    const name = document.createElement("span");
-    name.textContent = item.name;
-    const amount = document.createElement("span");
-    amount.className = "amount";
-    amount.textContent = money(item.amount);
-    button.append(name, amount);
-    button.onclick = async () => {
+    const name = item.category || "Otros";
+    if (!groups.has(name)) groups.set(name, { sort: item.category_sort ?? 99, items: [] });
+    groups.get(name).items.push(item);
+  }
+  const categoryNames = [...groups.keys()].sort((left, right) => groups.get(left).sort - groups.get(right).sort || left.localeCompare(right));
+  let selected = categoryNames[0] || "";
+  const categoryBar = document.querySelector("#categories");
+  function renderProducts() {
+    const products = document.querySelector("#products");
+    products.replaceChildren();
+    for (const item of (groups.get(selected) || { items: [] }).items) {
+      const button = document.createElement("button");
+      const name = document.createElement("span");
+      name.textContent = item.name;
+      const amount = document.createElement("span");
+      amount.className = "amount";
+      amount.textContent = money(item.amount);
+      button.append(name, amount);
+      button.onclick = async () => {
       try {
         if (!bill.id || bill.status === "closed" || bill.status === "none") {
           const table = document.querySelector("#table").value.trim() || "Mostrador";
@@ -515,8 +531,26 @@ async function floor() {
         showError(error);
       }
     };
-    products.append(button);
+      products.append(button);
+    }
   }
+  function renderCategories() {
+    categoryBar.replaceChildren();
+    for (const name of categoryNames) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = name;
+      if (name === selected) button.className = "active";
+      button.onclick = () => {
+        selected = name;
+        renderCategories();
+        renderProducts();
+      };
+      categoryBar.append(button);
+    }
+  }
+  renderCategories();
+  renderProducts();
   function renderBill() {
     const lines = document.querySelector("#lines");
     lines.replaceChildren();
