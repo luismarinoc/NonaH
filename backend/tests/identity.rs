@@ -248,7 +248,7 @@ async fn two_companies_cannot_see_each_other_and_a_waiter_cannot_administer() {
     .await;
     assert_eq!(denied, StatusCode::FORBIDDEN);
     assert_eq!(code(&denied_body), Some("FORBIDDEN"));
-    let (ping, ping_body, _) = call(
+    let (rejected, rejected_body, _) = call(
         &app,
         "POST",
         "/api/v1/operations/ping",
@@ -256,9 +256,69 @@ async fn two_companies_cannot_see_each_other_and_a_waiter_cannot_administer() {
         Some(json!({"branch_id": branch_b})),
     )
     .await;
+    assert_eq!(rejected, StatusCode::FORBIDDEN);
+    assert_eq!(code(&rejected_body), Some("BRANCH_NOT_AUTHORIZED"));
+    let (ping, ping_body, _) = call(
+        &app,
+        "POST",
+        "/api/v1/operations/ping",
+        Some(&waiter),
+        Some(json!({})),
+    )
+    .await;
     assert_eq!(ping, StatusCode::OK);
     assert_eq!(ping_body["branch_id"].as_str(), Some(branch_a.as_str()));
-    assert_ne!(ping_body["branch_id"].as_str(), Some(branch_b.as_str()));
+}
+
+#[tokio::test]
+async fn revoked_membership_and_disabled_branch_stop_the_session() {
+    let _guard = lock().lock().await;
+    let (app, _) = app(test_config()).await;
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let staff = create_staff(&app, &admin, &company, &branch, "staff-a", "waiter").await;
+    let user = pedro_user_id(&app, &admin, "staff-a").await;
+    let (revoked, _, _) = call(
+        &app,
+        "POST",
+        "/api/v1/memberships/revoke",
+        Some(&admin),
+        Some(json!({"user_id": user, "company_id": company})),
+    )
+    .await;
+    assert_eq!(revoked, StatusCode::OK);
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/api/v1/operations/ping",
+        Some(&staff),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&body), Some("SESSION_REVOKED"));
+
+    let other = create_staff(&app, &admin, &company, &branch, "staff-b", "waiter").await;
+    let (disabled, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/branches/{branch}/disable"),
+        Some(&admin),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(disabled, StatusCode::OK);
+    let (stopped, stopped_body, _) = call(
+        &app,
+        "POST",
+        "/api/v1/operations/ping",
+        Some(&other),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(stopped, StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&stopped_body), Some("SESSION_REVOKED"));
 }
 
 #[tokio::test]

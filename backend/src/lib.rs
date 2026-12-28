@@ -88,6 +88,8 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/companies/{id}/branches", post(create_branch))
         .route("/api/v1/users", post(create_user).get(find_user))
         .route("/api/v1/memberships", post(create_membership))
+        .route("/api/v1/memberships/revoke", post(revoke_membership))
+        .route("/api/v1/branches/{id}/disable", post(disable_branch))
         .route("/api/v1/assignments", post(create_assignment).get(find_assignment))
         .route("/api/v1/assignments/{id}/revoke", post(revoke_assignment))
         .route("/api/v1/me/active-branch", post(activate_branch))
@@ -548,6 +550,113 @@ async fn create_assignment(
 }
 
 #[derive(Deserialize)]
+struct RevokeMembershipBody {
+    user_id: Uuid,
+    company_id: Uuid,
+}
+
+async fn revoke_membership(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<RevokeMembershipBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, body.company_id).await {
+        return forbidden();
+    }
+    let mut tx = match state.pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return internal(),
+    };
+    let updated = sqlx::query(
+        "UPDATE company_memberships SET status = 'revoked'
+         WHERE user_id = $1 AND company_id = $2 AND status = 'active'",
+    )
+    .bind(body.user_id)
+    .bind(body.company_id)
+    .execute(&mut *tx)
+    .await;
+    let Ok(updated) = updated else {
+        return internal();
+    };
+    if updated.rows_affected() == 0 {
+        return not_found();
+    }
+    let _ = sqlx::query(
+        "UPDATE user_operational_contexts
+         SET version = version + 1, updated_at = now()
+         WHERE user_id = $1 AND company_id = $2",
+    )
+    .bind(body.user_id)
+    .bind(body.company_id)
+    .execute(&mut *tx)
+    .await;
+    let _ = sqlx::query(
+        "UPDATE sessions SET revoked_at = now()
+         WHERE user_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(body.user_id)
+    .execute(&mut *tx)
+    .await;
+    if tx.commit().await.is_err() {
+        return internal();
+    }
+    Json(json!({ "revoked": true })).into_response()
+}
+
+async fn disable_branch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    let mut tx = match state.pool.begin().await {
+        Ok(tx) => tx,
+        Err(_) => return internal(),
+    };
+    let row = sqlx::query_as::<_, (Uuid,)>(
+        "UPDATE branches SET status = 'disabled'
+         WHERE id = $1 AND status = 'active'
+         RETURNING company_id",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let Ok(Some((company_id,))) = row else {
+        return not_found();
+    };
+    let _ = sqlx::query(
+        "UPDATE user_operational_contexts
+         SET version = version + 1, updated_at = now()
+         WHERE branch_id = $1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await;
+    let _ = sqlx::query(
+        "UPDATE sessions SET revoked_at = now()
+         WHERE user_id IN (
+            SELECT user_id FROM user_operational_contexts WHERE branch_id = $1
+         ) AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await;
+    if tx.commit().await.is_err() {
+        return internal();
+    }
+    let _ = company_id;
+    Json(json!({ "disabled": true })).into_response()
+}
+
+#[derive(Deserialize)]
 struct AssignmentLookup {
     username: String,
     branch_id: Uuid,
@@ -799,13 +908,21 @@ async fn ping(
     headers: HeaderMap,
     body: Option<Json<Value>>,
 ) -> Response {
-    let _ = body;
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
     let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
         return revoked();
     };
+    if let Some(Json(body)) = body {
+        if conflicts(&body, "branch_id", branch_id) || conflicts(&body, "company_id", company_id) {
+            return error_response(
+                StatusCode::FORBIDDEN,
+                "BRANCH_NOT_AUTHORIZED",
+                "Request context does not match the active branch",
+            );
+        }
+    }
     let _ = audit(
         &state.pool,
         Some(actor.user_id),
@@ -909,8 +1026,14 @@ async fn live_context(state: &AppState, actor: &Actor) -> Option<(Uuid, Uuid)> {
     let row = sqlx::query_as::<_, ContextRow>(
         "SELECT c.company_id, c.branch_id, c.version
          FROM user_operational_contexts c
-         JOIN user_branches ub ON ub.user_id = c.user_id AND ub.branch_id = c.branch_id
-         WHERE c.user_id = $1 AND ub.status = 'active'",
+         JOIN user_branches ub
+           ON ub.user_id = c.user_id AND ub.branch_id = c.branch_id AND ub.status = 'active'
+         JOIN branches b
+           ON b.id = c.branch_id AND b.company_id = c.company_id AND b.status = 'active'
+         JOIN companies co ON co.id = c.company_id AND co.status = 'active'
+         JOIN company_memberships m
+           ON m.user_id = c.user_id AND m.company_id = c.company_id AND m.status = 'active'
+         WHERE c.user_id = $1",
     )
     .bind(actor.user_id)
     .fetch_optional(&state.pool)
@@ -1004,6 +1127,13 @@ fn session_cookie(token: &str, config: &Config) -> String {
         ""
     };
     format!("nonah_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200{secure}")
+}
+
+fn conflicts(body: &Value, field: &str, expected: Uuid) -> bool {
+    match body.get(field).and_then(Value::as_str) {
+        Some(value) => value != expected.to_string(),
+        None => false,
+    }
 }
 
 fn credentials() -> Response {

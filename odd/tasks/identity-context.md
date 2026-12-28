@@ -35,3 +35,4 @@ L1. "Si ya estás, empieza a construir. Por favor, valida todo y trabaja como to
 L2. 2026-12-28. Prior constraints kept: new Postgres; no Google; no card data; no collection integration; local Mac is the test environment; Dokploy is production only and is not deployed in this slice.
 L3. Next feature after this one: waiter bill, registered sale, end-of-day quantities and total. Optional Transbank operation number as a short reference, never card data.
 L4. 2026-12-28. RED observed: 10 identity tests failed with 404 against the empty router; health passed. GREEN: `cargo test --manifest-path backend/Cargo.toml --test identity -- --test-threads=1` — 11 passed, 0 failed, 16.65s.
+L5. 2026-12-28. Independent verifier failed S2 and S5: a revoked membership could still ping, and a conflicting branch_id was accepted. Fixed both. Rerun: 12 passed, 0 failed, 19.02s. The verifier could not execute the suite itself because TEST_DATABASE_URL is only in the gitignored .env.
