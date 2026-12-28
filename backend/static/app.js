@@ -370,6 +370,15 @@ async function floor() {
     const tableLabel = document.querySelector("#table-label");
     tableLabel.textContent = bill.table_label || "";
   }
+  setInterval(async () => {
+    if (!bill.id || bill.status !== "open") return;
+    try {
+      bill = await api("GET", "/api/v1/bills/" + bill.id);
+      renderBill();
+    } catch (_error) {
+      /* the next tap shows the error */
+    }
+  }, 5000);
   async function renderOpen() {
     const open = await api("GET", "/api/v1/bills/open");
     const list = document.querySelector("#open-bills");

@@ -190,6 +190,8 @@ fn waiter_can_open_another_table_after_close() {
     assert!(script.contains("operation_number"));
     assert!(script.contains("table_label"));
     assert!(script.contains("Cuenta cerrada"));
+    assert!(script.contains("setInterval"));
+    assert!(script.contains("line.ready"));
 }
 
 #[test]

@@ -148,5 +148,13 @@ async function refresh() {
   }
 }
 
+document.querySelector("#logout").onclick = async () => {
+  try {
+    await api("POST", "/api/v1/auth/logout", {});
+  } catch (error) {
+    statusNode.textContent = error.message;
+  }
+  loginForm();
+};
 refresh();
 setInterval(refresh, 10000);
