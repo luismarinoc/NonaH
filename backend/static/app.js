@@ -33,7 +33,7 @@ function money(amount) {
 function screen(title, body, options = {}) {
   app.replaceChildren();
   const shell = document.createElement("div");
-  shell.className = "shell";
+  shell.className = options.panelClass === "selling" ? "shell selling" : "shell";
   const header = document.createElement("header");
   header.className = "top";
   const actions = document.createElement("div");
@@ -526,7 +526,7 @@ async function floor() {
   function closeBuilder() {
     const builder = document.querySelector("#builder");
     if (!builder) return;
-    builder.hidden = true;
+    builder.classList.remove("open");
     builder.replaceChildren();
     document.querySelectorAll(".products button.picked").forEach((node) => node.classList.remove("picked"));
     const note = document.querySelector("#line-note");
@@ -543,7 +543,7 @@ async function floor() {
     document.querySelectorAll(".products button").forEach((node) => node.classList.remove("picked"));
     button.classList.add("picked");
     const builder = document.querySelector("#builder");
-    builder.hidden = false;
+    builder.classList.add("open");
     builder.replaceChildren();
     const title = document.createElement("strong");
     title.textContent = item.name;
