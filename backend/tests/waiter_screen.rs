@@ -167,6 +167,14 @@ async fn admin_setup_creates_a_waiter_who_sees_the_priced_product() {
 }
 
 #[test]
+fn setup_keeps_user_names_out_of_html_templates() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("name.textContent = item.name"));
+    assert!(script.contains("button.textContent = branch.name"));
+    assert!(!script.contains("button.innerHTML"));
+}
+
+#[test]
 fn waiter_screen_shows_daily_quantities_without_html_interpolation() {
     let script = include_str!("../static/app.js");
     assert!(script.contains("report.lines"));
