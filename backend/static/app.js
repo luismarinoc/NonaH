@@ -473,13 +473,13 @@ async function floor() {
         <div class="products" id="products"></div>
       </div>
       <section class="ticket">
-        <label>Mesa<input id="table" value="Mostrador"></label>
+        <label class="mesa">Mesa<input id="table" value="Mostrador"></label>
         <p id="table-label"></p>
         <div id="lines"></div>
         <p class="total" id="total"></p>
-        <label>Nota<input id="line-note" maxlength="80" autocomplete="off" placeholder="Sin cebolla"></label>
-        <label>Nº operación<input id="operation" inputmode="numeric" autocomplete="off"></label>
         <button class="primary" id="close" type="button">Cerrar cuenta</button>
+        <label class="quiet-field">Nota extra<input id="line-note" maxlength="80" autocomplete="off" placeholder="Opcional"></label>
+        <label class="quiet-field">Nº operación<input id="operation" inputmode="numeric" autocomplete="off"></label>
         <div class="quiet">
           <button id="new-table" type="button">Nueva mesa</button>
           <button id="cancel" type="button">Anular mesa</button>
@@ -618,26 +618,38 @@ async function floor() {
     const lines = document.querySelector("#lines");
     lines.replaceChildren();
     for (const line of bill.lines || []) {
-      const row = document.createElement("p");
-      row.className = "row";
-      const label = document.createElement("span");
-      label.textContent = line.quantity + " " + line.name + (line.ready ? " · listo" : "");
+      const row = document.createElement("article");
+      row.className = "line";
+      const qty = document.createElement("span");
+      qty.className = "qty";
+      qty.textContent = String(line.quantity);
+      const body = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = line.name + (line.ready ? " · listo" : "");
+      body.append(title);
       if (line.note) {
-        const note = document.createElement("small");
-        note.textContent = line.note;
-        label.append(document.createElement("br"), note);
+        const cuts = document.createElement("div");
+        cuts.className = "cuts";
+        for (const part of line.note.split(",")) {
+          const chip = document.createElement("span");
+          chip.textContent = part.trim();
+          cuts.append(chip);
+        }
+        body.append(cuts);
       }
       const value = document.createElement("span");
+      value.className = "price";
       value.textContent = money(line.quantity * line.unit_amount);
       const less = document.createElement("button");
       less.type = "button";
+      less.className = "less";
       less.textContent = "−";
       less.onclick = async () => {
         bill = await api("POST", "/api/v1/bills/" + bill.id + "/lines/remove", { product_id: line.product_id, note: line.note });
         renderBill();
         await renderOpen();
       };
-      row.append(label, value, less);
+      row.append(qty, body, value, less);
       lines.append(row);
     }
     document.querySelector("#total").textContent = money(bill.total || 0);
