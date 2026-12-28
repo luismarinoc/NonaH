@@ -37,17 +37,67 @@ function loginForm() {
   form.onsubmit = async (event) => {
     event.preventDefault();
     await api("POST", "/api/v1/auth/login", { username: user.value, password: password.value });
-    const me = await api("GET", "/api/v1/me");
-    if (!me.context) {
-      const branches = await api("GET", "/api/v1/me/branches");
-      if (branches[0]) {
-        await api("POST", "/api/v1/me/active-branch", { branch_id: branches[0].branch_id });
-      }
-    }
-    refresh();
+    await enterSession();
   };
   linesNode.append(form);
   statusNode.textContent = "Inicia sesión con el usuario de cocina.";
+}
+
+function passwordForm() {
+  linesNode.replaceChildren();
+  const form = document.createElement("form");
+  const current = document.createElement("input");
+  current.type = "password";
+  current.required = true;
+  current.placeholder = "Contraseña actual";
+  const next = document.createElement("input");
+  next.type = "password";
+  next.required = true;
+  next.minLength = 12;
+  next.placeholder = "Nueva contraseña";
+  const submit = document.createElement("button");
+  submit.type = "submit";
+  submit.textContent = "Guardar";
+  form.append(current, next, submit);
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    await api("POST", "/api/v1/auth/change-password", {
+      current_password: current.value,
+      new_password: next.value,
+    });
+    await enterSession();
+  };
+  linesNode.append(form);
+  statusNode.textContent = "Cambia la contraseña temporal.";
+}
+
+async function enterSession() {
+  const me = await api("GET", "/api/v1/me");
+  if (me.must_change_password) {
+    passwordForm();
+    return;
+  }
+  if (!me.context) {
+    const branches = await api("GET", "/api/v1/me/branches");
+    if (branches.length === 1) {
+      await api("POST", "/api/v1/me/active-branch", { branch_id: branches[0].branch_id });
+    } else {
+      linesNode.replaceChildren();
+      for (const branch of branches) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = branch.name;
+        button.onclick = async () => {
+          await api("POST", "/api/v1/me/active-branch", { branch_id: branch.branch_id });
+          refresh();
+        };
+        linesNode.append(button);
+      }
+      statusNode.textContent = "Elige la sucursal.";
+      return;
+    }
+  }
+  refresh();
 }
 
 async function refresh() {
@@ -59,6 +109,13 @@ async function refresh() {
     if (response.status === 401) {
       loginForm();
       return;
+    }
+    if (response.status === 403) {
+      const body = await response.json().catch(() => ({}));
+      if (body.error?.code === "PASSWORD_CHANGE_REQUIRED") {
+        passwordForm();
+        return;
+      }
     }
     if (!response.ok) throw new Error("No se pueden consultar las comandas.");
     const lines = await response.json();

@@ -181,6 +181,9 @@ fn kitchen_page_uses_safe_text_and_session_header() {
     let script = include_str!("../static/kitchen.js");
     assert!(html.contains("/kitchen.js"));
     assert!(html.contains("/kitchen.css"));
+    assert!(script.contains("/api/v1/auth/change-password"));
+    assert!(script.contains("/api/v1/me/branches"));
+    assert!(script.contains("button.textContent = branch.name"));
     assert!(script.contains("/api/v1/kitchen/lines"));
     assert!(script.contains("credentials: \"include\""));
     assert!(script.contains("X-Nonah-Request"));
