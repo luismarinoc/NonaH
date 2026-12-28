@@ -320,7 +320,7 @@ function setupScreen() {
     for (const item of [
       ["Carta", () => menuScreen()],
       ["Personal", () => staffScreen()],
-      ["D\u00eda", () => dayScreen()],
+      ["Ahora en el local", () => dayScreen()],
     ]) {
       const button = document.createElement("button");
       button.textContent = item[0];
@@ -424,18 +424,79 @@ function setupScreen() {
   }
 
   async function dayScreen() {
-    screen("D\u00eda", `<div id="day-box"></div><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName + " \u00b7 " + state.branchName });
-    const report = await api("GET", "/api/v1/branches/" + state.branchId + "/day");
+    screen("Ahora en el local", `<div id="day-box" class="now"></div><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName + " · " + state.branchName, panelClass: "selling" });
     const box = document.querySelector("#day-box");
-    const summary = document.createElement("p");
-    summary.className = "total";
-    summary.textContent = money(report.total);
-    box.append(summary);
-    for (const line of report.lines || []) {
-      const row = document.createElement("p");
-      row.textContent = line.quantity + " " + line.name;
-      box.append(row);
+    let report;
+    try {
+      report = await api("GET", "/api/v1/branches/" + state.branchId + "/day");
+    } catch (error) {
+      showError(error);
+      return;
     }
+    const el = (tag, className, text) => {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    const bills = report.bills || [];
+    const kpis = el("div", "kpis");
+    const kpi = (label, value, hint, tone) => {
+      const tile = el("div", "kpi " + (tone || ""));
+      tile.append(el("span", "kpi-label", label), el("strong", "kpi-value", value));
+      if (hint) tile.append(el("span", "kpi-hint", hint));
+      return tile;
+    };
+    kpis.append(
+      kpi("Vendido hoy", money(report.total), (report.closed_count || 0) + " cuentas cerradas", "good"),
+      kpi("En mesa ahora", money(report.open_total || 0), (report.open_count || 0) + " mesas abiertas", "live"),
+      kpi("Anuladas", String(report.cancelled_count || 0), "no suman al total", "muted"),
+    );
+    const refresh = el("button", "back", "Actualizar");
+    refresh.type = "button";
+    refresh.onclick = dayScreen;
+    box.append(kpis, refresh);
+    const groups = [
+      ["open", "Mesas abiertas", "Todavía no se cierran"],
+      ["closed", "Cerradas hoy", "Ya registradas como venta"],
+      ["cancelled", "Anuladas hoy", "No cuentan en la venta"],
+    ];
+    for (const [status, title, hint] of groups) {
+      const list = bills.filter((bill) => bill.status === status);
+      const section = el("section", "now-group " + status);
+      const head = el("div", "now-head");
+      head.append(el("h2", "", title + " · " + list.length), el("span", "kpi-hint", hint));
+      section.append(head);
+      if (list.length === 0) section.append(el("p", "empty", "Ninguna"));
+      const grid = el("div", "now-grid");
+      for (const bill of list) {
+        const tile = el("article", "now-tile " + status);
+        const top = el("div", "now-top");
+        top.append(el("strong", "now-table", bill.table_label || "Sin mesa"), el("span", "now-total", money(bill.total)));
+        const meta = el("div", "now-meta");
+        meta.append(el("span", "", bill.waiter));
+        meta.append(el("span", "", bill.items + (bill.items === 1 ? " producto" : " productos")));
+        if (status === "open") meta.append(el("span", "", "desde " + (bill.opened_at || "")));
+        if (status === "closed") meta.append(el("span", "", "cerró " + (bill.closed_at || "")));
+        if (status === "cancelled") meta.append(el("span", "", "abierta " + (bill.opened_at || "")));
+        tile.append(top, meta);
+        if (status === "closed") {
+          tile.append(el("span", "now-op", bill.operation_number ? "Op. " + bill.operation_number : "Sin nº de operación"));
+        }
+        grid.append(tile);
+      }
+      section.append(grid);
+      box.append(section);
+    }
+    const sold = el("section", "now-group");
+    sold.append(el("h2", "", "Productos vendidos hoy"));
+    if ((report.lines || []).length === 0) sold.append(el("p", "empty", "Todavía no hay ventas cerradas"));
+    for (const line of report.lines || []) {
+      const row = el("p", "row");
+      row.append(el("span", "", line.quantity + " × " + line.name), el("span", "price", money(line.amount)));
+      sold.append(row);
+    }
+    box.append(sold);
   }
 }
 

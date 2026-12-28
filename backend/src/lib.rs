@@ -401,16 +401,69 @@ async fn branch_day(
     let Ok(rows) = rows else {
         return internal();
     };
+    let bills = sqlx::query_as::<_, DayBill>(
+        "SELECT b.id, b.table_label, b.status, b.operation_number, u.username AS waiter,
+                to_char(b.created_at AT TIME ZONE br.timezone, 'HH24:MI') AS opened_at,
+                to_char(b.closed_at AT TIME ZONE br.timezone, 'HH24:MI') AS closed_at,
+                COALESCE(sum(bl.quantity), 0)::int AS items,
+                COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total
+         FROM bills b
+         JOIN branches br ON br.id = b.branch_id
+         JOIN users u ON u.id = b.created_by
+         LEFT JOIN bill_lines bl ON bl.bill_id = b.id
+         WHERE b.company_id = $1 AND b.branch_id = $2
+           AND (b.status = 'open'
+                OR (COALESCE(b.closed_at, b.created_at) AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date)
+         GROUP BY b.id, u.username, br.timezone
+         ORDER BY CASE b.status WHEN 'open' THEN 0 WHEN 'closed' THEN 1 ELSE 2 END, b.created_at",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(bills) = bills else {
+        return internal();
+    };
     let total: i64 = rows.iter().map(|line| line.amount).sum();
+    let count = |status: &str| bills.iter().filter(|bill| bill.status == status).count();
+    let open_total: i64 = bills.iter().filter(|bill| bill.status == "open").map(|bill| bill.total).sum();
     Json(json!({
         "total": total,
+        "open_count": count("open"),
+        "open_total": open_total,
+        "closed_count": count("closed"),
+        "cancelled_count": count("cancelled"),
         "lines": rows.iter().map(|line| json!({
             "name": line.name,
             "quantity": line.quantity,
             "amount": line.amount
+        })).collect::<Vec<_>>(),
+        "bills": bills.iter().map(|bill| json!({
+            "id": bill.id,
+            "table_label": bill.table_label,
+            "status": bill.status,
+            "operation_number": bill.operation_number,
+            "waiter": bill.waiter,
+            "opened_at": bill.opened_at,
+            "closed_at": bill.closed_at,
+            "items": bill.items,
+            "total": bill.total
         })).collect::<Vec<_>>()
     }))
     .into_response()
+}
+
+#[derive(sqlx::FromRow)]
+struct DayBill {
+    id: Uuid,
+    table_label: Option<String>,
+    status: String,
+    operation_number: Option<String>,
+    waiter: String,
+    opened_at: Option<String>,
+    closed_at: Option<String>,
+    items: i32,
+    total: i64,
 }
 
 async fn get_company(

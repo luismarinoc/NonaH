@@ -318,6 +318,105 @@ async fn admin_sees_an_existing_local_and_a_waiter_cannot_read_its_day() {
     .await;
     assert_eq!(day_status, StatusCode::OK);
     assert_eq!(day["total"], json!(0));
+    assert_eq!(day["bills"], json!([]));
+
+    let (_, product, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/companies/{company_id}/products"),
+        Some(&cookie),
+        Some(json!({"name": "Completo"})),
+    )
+    .await;
+    let product_id = product["id"].as_str().unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        &format!("/api/v1/branches/{branch_id}/prices"),
+        Some(&cookie),
+        Some(json!({"product_id": product_id, "amount": 2500})),
+    )
+    .await;
+    let _ = call(
+        &app,
+        "POST",
+        "/api/v1/me/active-branch",
+        Some(&waiter),
+        Some(json!({"branch_id": branch_id})),
+    )
+    .await;
+    let mut ids = Vec::new();
+    for (table, quantity) in [("Mesa 1", 2), ("Mesa 2", 1), ("Mesa 3", 1)] {
+        let (opened, bill, _) = call(
+            &app,
+            "POST",
+            "/api/v1/bills",
+            Some(&waiter),
+            Some(json!({"table_label": table})),
+        )
+        .await;
+        assert_eq!(opened, StatusCode::CREATED, "{bill}");
+        let id = bill["id"].as_str().unwrap().to_string();
+        let (added, line, _) = call(
+            &app,
+            "POST",
+            &format!("/api/v1/bills/{id}/lines"),
+            Some(&waiter),
+            Some(json!({"product_id": product_id, "quantity": quantity, "note": ""})),
+        )
+        .await;
+        assert!(added.is_success(), "{line}");
+        ids.push(id);
+    }
+    let (closed, closed_body, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{}/close", ids[1]),
+        Some(&waiter),
+        Some(json!({"operation_number": "4821"})),
+    )
+    .await;
+    assert_eq!(closed, StatusCode::OK, "{closed_body}");
+    let (cancelled, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{}/cancel", ids[2]),
+        Some(&waiter),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(cancelled, StatusCode::OK);
+
+    let (now_status, now, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/branches/{branch_id}/day"),
+        Some(&cookie),
+        None,
+    )
+    .await;
+    assert_eq!(now_status, StatusCode::OK, "{now}");
+    assert_eq!(now["total"], json!(2500));
+    assert_eq!(now["open_count"], json!(1));
+    assert_eq!(now["open_total"], json!(5000));
+    assert_eq!(now["closed_count"], json!(1));
+    assert_eq!(now["cancelled_count"], json!(1));
+    let bills = now["bills"].as_array().unwrap();
+    assert_eq!(bills.len(), 3);
+    let find = |table: &str| bills.iter().find(|bill| bill["table_label"] == table).unwrap().clone();
+    let open = find("Mesa 1");
+    assert_eq!(open["status"], "open");
+    assert_eq!(open["total"], json!(5000));
+    assert_eq!(open["waiter"], "mesa");
+    assert_eq!(open["items"], json!(2));
+    let paid = find("Mesa 2");
+    assert_eq!(paid["status"], "closed");
+    assert_eq!(paid["total"], json!(2500));
+    assert_eq!(paid["operation_number"], "4821");
+    assert!(paid["closed_at"].is_string());
+    let voided = find("Mesa 3");
+    assert_eq!(voided["status"], "cancelled");
+    assert_eq!(voided["total"], json!(2500));
 }
 
 #[tokio::test]
