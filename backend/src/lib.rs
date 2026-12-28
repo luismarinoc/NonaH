@@ -1140,7 +1140,7 @@ async fn add_line(
     let inserted = sqlx::query(
         "INSERT INTO bill_lines (id, bill_id, product_id, name, quantity, unit_amount)
          VALUES ($1, $2, $3, $4, $5, $6)
-         ON CONFLICT (bill_id, product_id)
+         ON CONFLICT (bill_id, product_id, unit_amount)
          DO UPDATE SET quantity = bill_lines.quantity + EXCLUDED.quantity",
     )
     .bind(Uuid::new_v4())
