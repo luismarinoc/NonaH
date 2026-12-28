@@ -524,6 +524,44 @@ async fn removing_one_unit_after_price_change_removes_only_one_unit() {
 }
 
 #[tokio::test]
+async fn voiding_a_closed_bill_removes_it_from_the_day_and_another_waiter_cannot() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let item = product(&app, &admin, &company, &branch, "Item", 100).await;
+    let owner = waiter(&app, &admin, &company, &branch, "owner").await;
+    let other = waiter(&app, &admin, &company, &branch, "other").await;
+    let (_, bill) = call(&app, "POST", "/api/v1/bills", Some(&owner), Some(json!({"table_label": "Mesa 9"}))).await;
+    let id = bill["id"].as_str().unwrap();
+    let _ = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines"),
+        Some(&owner),
+        Some(json!({"product_id": item, "quantity": 1})),
+    )
+    .await;
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&owner), Some(json!({}))).await;
+    assert_eq!(closed, StatusCode::OK);
+    let (_, before) = call(&app, "GET", "/api/v1/reports/day", Some(&owner), None).await;
+    assert_eq!(before["total"], json!(100));
+    let (denied, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/cancel"), Some(&other), Some(json!({}))).await;
+    assert_eq!(denied, StatusCode::NOT_FOUND);
+    let (_, still) = call(&app, "GET", "/api/v1/reports/day", Some(&owner), None).await;
+    assert_eq!(still["total"], json!(100));
+    let (voided, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/cancel"), Some(&owner), Some(json!({}))).await;
+    assert_eq!(voided, StatusCode::OK);
+    let (_, after) = call(&app, "GET", "/api/v1/reports/day", Some(&owner), None).await;
+    assert_eq!(after["total"], json!(0));
+    assert_eq!(after["bill_count"], json!(0));
+    let (today_status, today) = call(&app, "GET", "/api/v1/bills/today", Some(&other), None).await;
+    assert_eq!(today_status, StatusCode::OK);
+    assert_eq!(today.as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
 async fn another_waiter_cannot_remove_a_unit_from_my_bill() {
     let _guard = lock().lock().await;
     let app = app().await;

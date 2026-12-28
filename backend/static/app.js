@@ -347,6 +347,22 @@ async function floor() {
       row.append(label, value);
       day.append(row);
     }
+    const closed = await api("GET", "/api/v1/bills/today");
+    for (const item of closed) {
+      const row = document.createElement("p");
+      row.className = "row";
+      const label = document.createElement("span");
+      label.textContent = (item.table_label || "Mesa") + " · " + money(item.total);
+      const undo = document.createElement("button");
+      undo.type = "button";
+      undo.textContent = "Anular";
+      undo.onclick = async () => {
+        await api("POST", "/api/v1/bills/" + item.id + "/cancel", {});
+        document.querySelector("#day").click();
+      };
+      row.append(label, undo);
+      day.append(row);
+    }
   };
 }
 

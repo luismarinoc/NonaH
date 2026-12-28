@@ -112,6 +112,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/catalog", get(catalog))
         .route("/api/v1/bills/current", get(current_bill))
         .route("/api/v1/bills/open", get(open_bills))
+        .route("/api/v1/bills/today", get(todays_bills))
         .layer(middleware::from_fn(require_csrf))
         .fallback_service(ServeDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/static")))
         .with_state(state)
@@ -1323,7 +1324,7 @@ async fn cancel_bill(
     };
     let updated = sqlx::query(
         "UPDATE bills SET status = 'cancelled'
-         WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4 AND status = 'open'",
+         WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4 AND status IN ('open', 'closed')",
     )
     .bind(bill_id)
     .bind(company_id)
@@ -1620,6 +1621,39 @@ struct OpenBill {
     id: Uuid,
     table_label: Option<String>,
     total: i64,
+}
+
+async fn todays_bills(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let rows = sqlx::query_as::<_, OpenBill>(
+        "SELECT b.id, b.table_label, COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total
+         FROM bills b
+         JOIN branches br ON br.id = b.branch_id
+         LEFT JOIN bill_lines bl ON bl.bill_id = b.id
+         WHERE b.company_id = $1 AND b.branch_id = $2 AND b.created_by = $3 AND b.status = 'closed'
+           AND (b.closed_at AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date
+         GROUP BY b.id
+         ORDER BY b.closed_at DESC",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(actor.user_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    Json(json!(rows.iter().map(|row| json!({
+        "id": row.id,
+        "table_label": row.table_label,
+        "total": row.total
+    })).collect::<Vec<_>>()))
+    .into_response()
 }
 
 async fn current_bill(State(state): State<AppState>, headers: HeaderMap) -> Response {
