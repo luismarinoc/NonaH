@@ -320,6 +320,51 @@ async fn waiter_closes_a_bill_and_the_day_shows_quantities_and_total() {
 }
 
 #[tokio::test]
+async fn a_second_table_counts_separately_after_the_first_is_closed() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    for table in ["Mesa 4", "Mesa 5"] {
+        let (_, bill) = call(
+            &app,
+            "POST",
+            "/api/v1/bills",
+            Some(&waiter),
+            Some(json!({"table_label": table})),
+        )
+        .await;
+        let id = bill["id"].as_str().unwrap();
+        let _ = call(
+            &app,
+            "POST",
+            &format!("/api/v1/bills/{id}/lines"),
+            Some(&waiter),
+            Some(json!({"product_id": burger, "quantity": 1})),
+        )
+        .await;
+        let (closed, body) = call(
+            &app,
+            "POST",
+            &format!("/api/v1/bills/{id}/close"),
+            Some(&waiter),
+            Some(json!({"operation_number": "445566"})),
+        )
+        .await;
+        assert_eq!(closed, StatusCode::OK, "{body}");
+        assert_eq!(body["table_label"], table);
+    }
+    let (_, report) = call(&app, "GET", "/api/v1/reports/day", Some(&waiter), None).await;
+    assert_eq!(report["bill_count"], json!(2));
+    assert_eq!(report["total"], json!(7000));
+    let (_, current) = call(&app, "GET", "/api/v1/bills/current", Some(&waiter), None).await;
+    assert_eq!(current["status"], "none");
+}
+
+#[tokio::test]
 async fn cancelled_bill_does_not_count_and_a_card_number_is_rejected() {
     let _guard = lock().lock().await;
     let app = app().await;

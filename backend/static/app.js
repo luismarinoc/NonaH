@@ -204,10 +204,13 @@ async function floor() {
   const catalog = await api("GET", "/api/v1/catalog");
   let bill = await api("GET", "/api/v1/bills/current");
   screen("Cuenta", `
+    <label>Mesa<input id="table" value="Mostrador"></label>
     <div class="products" id="products"></div>
     <section class="ticket">
+      <p id="table-label"></p>
       <div id="lines"></div>
       <p class="total" id="total"></p>
+      <label>Nº operación<input id="operation" inputmode="numeric" autocomplete="off"></label>
       <div class="stack">
         <button class="primary" id="close" type="button">Cerrar cuenta</button>
         <button id="day" type="button">Ver el día</button>
@@ -226,8 +229,9 @@ async function floor() {
     button.append(name, amount);
     button.onclick = async () => {
       try {
-        if (!bill.id) {
-          bill = await api("POST", "/api/v1/bills", { table_label: "Mostrador" });
+        if (!bill.id || bill.status === "closed") {
+          const table = document.querySelector("#table").value.trim() || "Mostrador";
+          bill = await api("POST", "/api/v1/bills", { table_label: table });
         }
         await api("POST", `/api/v1/bills/${bill.id}/lines`, { product_id: item.id, quantity: 1 });
         bill = await api("GET", `/api/v1/bills/${bill.id}`);
@@ -252,14 +256,21 @@ async function floor() {
       lines.append(row);
     }
     document.querySelector("#total").textContent = money(bill.total || 0);
+    const tableLabel = document.querySelector("#table-label");
+    tableLabel.textContent = bill.table_label || "";
   }
   renderBill();
   document.querySelector("#close").onclick = async () => {
-    if (!bill.id) return;
+    if (!bill.id || bill.status === "closed") return;
+    const operation = document.querySelector("#operation").value.trim();
     try {
-      bill = await api("POST", `/api/v1/bills/${bill.id}/close`, {});
+      const closed = await api("POST", `/api/v1/bills/${bill.id}/close`, {
+        operation_number: operation || null,
+      });
+      document.querySelector("#operation").value = "";
+      bill = { status: "none", lines: [], total: 0 };
       renderBill();
-      document.querySelector("#close").disabled = true;
+      document.querySelector("#table-label").textContent = "Cuenta cerrada · " + money(closed.total);
     } catch (error) {
       showError(error);
     }

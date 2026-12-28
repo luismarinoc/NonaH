@@ -1353,13 +1353,13 @@ struct ReportLine {
 }
 
 async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<String>) -> Response {
-    let stored = sqlx::query_as::<_, (String, Option<String>)>(
-        "SELECT status, operation_number FROM bills WHERE id = $1",
+    let stored = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
+        "SELECT status, operation_number, table_label FROM bills WHERE id = $1",
     )
     .bind(bill_id)
     .fetch_one(&state.pool)
     .await;
-    let Ok((status, stored_number)) = stored else {
+    let Ok((status, stored_number, table_label)) = stored else {
         return internal();
     };
     let total: i64 = sqlx::query_scalar(
@@ -1379,6 +1379,7 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
     Json(json!({
         "id": bill_id,
         "status": status,
+        "table_label": table_label,
         "total": total,
         "operation_number": operation_number.or(stored_number),
         "lines": lines.iter().map(|line| json!({

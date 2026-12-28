@@ -175,6 +175,14 @@ fn setup_keeps_user_names_out_of_html_templates() {
 }
 
 #[test]
+fn waiter_can_open_another_table_after_close() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("bill.status === \"closed\""));
+    assert!(script.contains("operation_number"));
+    assert!(script.contains("table_label"));
+    assert!(script.contains("Cuenta cerrada"));
+}
+
 fn waiter_screen_shows_daily_quantities_without_html_interpolation() {
     let script = include_str!("../static/app.js");
     assert!(script.contains("report.lines"));
