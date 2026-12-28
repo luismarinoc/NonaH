@@ -444,6 +444,16 @@ async fn admin_can_change_a_price_and_hide_a_product_a_waiter_cannot() {
         Some(json!({"branch_id": branch_id})),
     )
     .await;
+    let (price_denied, price_body, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/branches/{branch_id}/prices"),
+        Some(&waiter),
+        Some(json!({"product_id": product_id, "amount": 1})),
+    )
+    .await;
+    assert_eq!(price_denied, StatusCode::FORBIDDEN);
+    assert_eq!(price_body["error"]["code"], "FORBIDDEN");
     let (denied, denied_body, _) = call(
         &app,
         "POST",
