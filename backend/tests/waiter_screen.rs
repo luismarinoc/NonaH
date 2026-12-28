@@ -48,6 +48,15 @@ async fn text(app: &axum::Router, uri: &str) -> (StatusCode, String) {
     (status, String::from_utf8(bytes.to_vec()).unwrap_or_default())
 }
 
+#[test]
+fn waiter_screen_shows_daily_quantities_without_html_interpolation() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("report.lines"));
+    assert!(script.contains("line.quantity"));
+    assert!(!script.contains("button.innerHTML"));
+    assert!(!script.contains("${line.quantity} ${line.name}"));
+}
+
 #[tokio::test]
 async fn waiter_screen_is_served_and_has_no_card_field() {
     let _guard = lock().lock().await;

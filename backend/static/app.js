@@ -123,7 +123,12 @@ async function floor() {
   const products = document.querySelector("#products");
   for (const item of catalog) {
     const button = document.createElement("button");
-    button.innerHTML = `${item.name}<span class="amount">${money(item.amount)}</span>`;
+    const name = document.createElement("span");
+    name.textContent = item.name;
+    const amount = document.createElement("span");
+    amount.className = "amount";
+    amount.textContent = money(item.amount);
+    button.append(name, amount);
     button.onclick = async () => {
       try {
         if (!bill.id) {
@@ -140,9 +145,17 @@ async function floor() {
   }
   function renderBill() {
     const lines = document.querySelector("#lines");
-    lines.innerHTML = (bill.lines || []).map((line) =>
-      `<p class="row"><span>${line.quantity} ${line.name}</span><span>${money(line.quantity * line.unit_amount)}</span></p>`
-    ).join("");
+    lines.replaceChildren();
+    for (const line of bill.lines || []) {
+      const row = document.createElement("p");
+      row.className = "row";
+      const label = document.createElement("span");
+      label.textContent = line.quantity + " " + line.name;
+      const value = document.createElement("span");
+      value.textContent = money(line.quantity * line.unit_amount);
+      row.append(label, value);
+      lines.append(row);
+    }
     document.querySelector("#total").textContent = money(bill.total || 0);
   }
   renderBill();
@@ -158,7 +171,21 @@ async function floor() {
   };
   document.querySelector("#day").onclick = async () => {
     const report = await api("GET", "/api/v1/reports/day");
-    document.querySelector("#day-total").textContent = `${report.bill_count} cuentas · ${money(report.total)}`;
+    const day = document.querySelector("#day-total");
+    day.replaceChildren();
+    const summary = document.createElement("p");
+    summary.textContent = `${report.bill_count} cuentas · ${money(report.total)}`;
+    day.append(summary);
+    for (const line of report.lines || []) {
+      const row = document.createElement("p");
+      row.className = "row";
+      const label = document.createElement("span");
+      label.textContent = line.quantity + " " + line.name;
+      const value = document.createElement("span");
+      value.textContent = money(line.amount);
+      row.append(label, value);
+      day.append(row);
+    }
   };
 }
 
