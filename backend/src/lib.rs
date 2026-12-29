@@ -1805,6 +1805,11 @@ async fn close_bill(
     if lines == 0 {
         return error_response(StatusCode::CONFLICT, "EMPTY_BILL", "Bill has no lines");
     }
+    if let Some(number) = operation_number.as_deref() {
+        if operation_number_taken(&state, branch_id, number, bill_id).await {
+            return operation_number_conflict();
+        }
+    }
     let updated = sqlx::query(
         "UPDATE bills
          SET status = 'closed', closed_at = now(), operation_number = $4
@@ -1817,8 +1822,10 @@ async fn close_bill(
     .bind(actor.user_id)
     .execute(&state.pool)
     .await;
-    let Ok(updated) = updated else {
-        return internal();
+    let updated = match updated {
+        Ok(updated) => updated,
+        Err(error) if is_unique_violation(&error) => return operation_number_conflict(),
+        Err(_) => return internal(),
     };
     if updated.rows_affected() == 1 {
         let total = bill_total(&state, bill_id).await;
@@ -1886,6 +1893,9 @@ async fn set_operation_number(
     if stored.is_some() {
         return error_response(StatusCode::CONFLICT, "OPERATION_NUMBER_SET", "This bill already has an operation number");
     }
+    if operation_number_taken(&state, branch_id, &number, bill_id).await {
+        return operation_number_conflict();
+    }
     let updated = sqlx::query(
         "UPDATE bills SET operation_number = $2 WHERE id = $1 AND status = 'closed' AND operation_number IS NULL",
     )
@@ -1900,8 +1910,37 @@ async fn set_operation_number(
             bill_summary(&state, bill_id, Some(number)).await
         }
         Ok(_) => error_response(StatusCode::CONFLICT, "OPERATION_NUMBER_SET", "This bill already has an operation number"),
+        Err(error) if is_unique_violation(&error) => operation_number_conflict(),
         Err(_) => internal(),
     }
+}
+
+/// True when another live bill of the branch already holds this number.
+async fn operation_number_taken(state: &AppState, branch_id: Uuid, number: &str, bill_id: Uuid) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+            SELECT 1 FROM bills
+            WHERE branch_id = $1 AND operation_number = $2 AND status <> 'cancelled' AND id <> $3
+         )",
+    )
+    .bind(branch_id)
+    .bind(number)
+    .bind(bill_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false)
+}
+
+fn operation_number_conflict() -> Response {
+    error_response(
+        StatusCode::CONFLICT,
+        "OPERATION_NUMBER_TAKEN",
+        "That operation number is already used by another table",
+    )
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    matches!(error, sqlx::Error::Database(database) if database.code().as_deref() == Some("23505"))
 }
 
 async fn reopen_bill(

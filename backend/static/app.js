@@ -22,6 +22,7 @@ async function api(method, path, body) {
       "That number is not stored": "Ese número no se guarda. Escribí solo el número de operación de la máquina.",
       "This bill already has an operation number": "Esta mesa ya tiene número de operación.",
       "Write the operation number": "Escribí el número de operación.",
+      "That operation number is already used by another table": "Ese número de operación ya está usado en otra mesa. Revisalo en el comprobante.",
     };
     const error = new Error(known[raw] || raw);
     error.code = data.error?.code;

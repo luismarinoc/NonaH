@@ -328,7 +328,7 @@ async fn a_second_table_counts_separately_after_the_first_is_closed() {
     let branch = branch(&app, &admin, &company, "S01").await;
     let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
     let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
-    for table in ["Mesa 4", "Mesa 5"] {
+    for (table, number) in [("Mesa 4", "445566"), ("Mesa 5", "445567")] {
         let (_, bill) = call(
             &app,
             "POST",
@@ -351,7 +351,7 @@ async fn a_second_table_counts_separately_after_the_first_is_closed() {
             "POST",
             &format!("/api/v1/bills/{id}/close"),
             Some(&waiter),
-            Some(json!({"operation_number": "445566"})),
+            Some(json!({"operation_number": number})),
         )
         .await;
         assert_eq!(closed, StatusCode::OK, "{body}");
@@ -1339,4 +1339,62 @@ async fn a_waiter_corrects_what_was_removed_from_a_line() {
         .map(|event| event["detail"].as_str().unwrap())
         .collect();
     assert_eq!(details, vec!["Hamburguesa: Sin cebolla → sin cambios", "Hamburguesa: Sin tomate → Sin cebolla"]);
+}
+
+#[tokio::test]
+async fn an_operation_number_cannot_repeat_in_the_same_branch() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let second_branch = branch(&app, &admin, &company, "S02").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let (priced, body) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/branches/{second_branch}/prices"),
+        Some(&admin),
+        Some(json!({"product_id": burger, "amount": 3500})),
+    )
+    .await;
+    assert_eq!(priced, StatusCode::CREATED, "{body}");
+    let far_burger = burger.clone();
+    let far = waiter(&app, &admin, &company, &second_branch, "lejos").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+
+    let first = open_with_line(&app, &waiter, &burger, "Mesa 1").await;
+    let second = open_with_line(&app, &waiter, &burger, "Mesa 2").await;
+    let third = open_with_line(&app, &waiter, &burger, "Mesa 3").await;
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{first}/close"), Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
+    assert_eq!(closed, StatusCode::OK);
+
+    for number in ["4821", " 4821 "] {
+        let (status, error) = call(&app, "POST", &format!("/api/v1/bills/{second}/close"), Some(&waiter), Some(json!({"operation_number": number}))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_eq!(code(&error), Some("OPERATION_NUMBER_TAKEN"));
+    }
+    let (_, still) = call(&app, "GET", &format!("/api/v1/bills/{second}"), Some(&waiter), None).await;
+    assert_eq!(still["status"], "open");
+    let (_, report) = call(&app, "GET", "/api/v1/reports/day", Some(&waiter), None).await;
+    assert_eq!(report["total"], json!(3500));
+    assert_eq!(report["bill_count"], json!(1));
+
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{third}/close"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(closed, StatusCode::OK);
+    let (status, error) = call(&app, "POST", &format!("/api/v1/bills/{third}/operation"), Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(code(&error), Some("OPERATION_NUMBER_TAKEN"));
+    let (_, still) = call(&app, "GET", &format!("/api/v1/bills/{third}"), Some(&waiter), None).await;
+    assert_eq!(still["operation_number"], Value::Null);
+
+    let elsewhere = open_with_line(&app, &far, &far_burger, "Mesa 1").await;
+    let (closed, body) = call(&app, "POST", &format!("/api/v1/bills/{elsewhere}/close"), Some(&far), Some(json!({"operation_number": "4821"}))).await;
+    assert_eq!(closed, StatusCode::OK, "{body}");
+
+    let (cancelled, _) = call(&app, "POST", &format!("/api/v1/bills/{first}/cancel"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(cancelled, StatusCode::OK);
+    let (closed, body) = call(&app, "POST", &format!("/api/v1/bills/{second}/close"), Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
+    assert_eq!(closed, StatusCode::OK, "{body}");
+    assert_eq!(body["operation_number"], "4821");
 }
