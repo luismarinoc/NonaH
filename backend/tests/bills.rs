@@ -2930,13 +2930,15 @@ async fn a_table_caught_by_the_branch_deletion_is_not_opened() {
             call(&app, "POST", "/api/v1/bills", Some(&admin), Some(json!({"table_label": "Mesa 1", "branch_id": home}))).await
         })
     };
+    // Watched from outside: a transaction keeps its first view of the activity.
+    let watcher = test_pool().await;
     let mut waited = false;
     for _ in 0..400 {
         waited = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
              WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO bills%')",
         )
-        .fetch_one(&mut *deletion)
+        .fetch_one(&watcher)
         .await
         .unwrap();
         if waited || opening.is_finished() {

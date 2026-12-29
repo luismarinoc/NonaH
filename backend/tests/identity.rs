@@ -617,13 +617,14 @@ async fn a_login_caught_by_a_password_change_does_not_get_in() {
         .unwrap();
     let entering = app.clone();
     let entering = tokio::spawn(async move { try_login(&entering, "staff-a", "changed-password-12").await });
+    // Watched from outside: a transaction keeps its first view of the activity.
     let mut waiting = false;
     for _ in 0..400 {
         waiting = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
              WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO sessions%')",
         )
-        .fetch_one(&mut *reset)
+        .fetch_one(&pool)
         .await
         .unwrap();
         if waiting || entering.is_finished() {
