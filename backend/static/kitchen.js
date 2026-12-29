@@ -1,9 +1,18 @@
 const statusNode = document.querySelector("#status");
 const linesNode = document.querySelector("#lines");
-// An hour and a half is no longer ordinary cooking time. A waiter already reads
-// that very mark on a table, so the kitchen uses the same band and the same
-// words. Fifteen minutes is still just the count in the heading.
-const LATE_MINUTES = 90;
+// How long is too long belongs to the branch; ninety minutes until it says
+// otherwise. A waiter already reads that very mark on a table, so the kitchen
+// uses the same band and the same words.
+let lateMinutes = 90;
+
+async function loadBranchSettings() {
+  try {
+    const settings = await api("GET", "/api/v1/branch-settings" + scope);
+    lateMinutes = Number(settings.late_minutes) || 90;
+  } catch (_error) {
+    // The house default is enough to keep cooking.
+  }
+}
 
 // The same wait a waiter reads on a table: minutes up to an hour, hours after.
 function waitLabel(minutes) {
@@ -203,6 +212,7 @@ async function chooseBranch(me) {
     }
   }
   mode = "lines";
+  await loadBranchSettings();
   refresh();
 }
 
@@ -294,7 +304,7 @@ async function refresh() {
         const zone = line.service === "takeaway" ? togoZone : roomZone;
         const node = document.createElement("li");
         node.className = "comanda";
-        if (line.minutes_waiting >= LATE_MINUTES) {
+        if (line.minutes_waiting >= lateMinutes) {
           node.classList.add("late");
           const flag = document.createElement("span");
           flag.className = "late-flag";

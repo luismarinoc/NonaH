@@ -1261,6 +1261,8 @@ function setupScreen() {
         <label>Teléfono<input name="phone" maxlength="30" inputmode="tel" placeholder="Ej. +56 9 1234 5678"></label>
         <label>Zona horaria<select name="timezone" id="branch-timezone"></select></label>
         <p class="hint">La zona horaria decide qué cuenta como “hoy” en las ventas de esta sucursal.</p>
+        <label>Aviso de demora<input name="late_minutes" type="number" min="1" max="1440" step="5" required></label>
+        <p class="hint">Minutos antes de marcar una mesa o una comanda como demorada, en la pantalla del garzón y en la de cocina. Normalmente 90 (una hora y media).</p>
         <div class="sheet-actions"><button type="button" id="branch-cancel">Volver</button><button class="primary" type="submit">Guardar cambios</button></div>
         <p class="error"></p>
       </form>`, { back, backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: item.company.name, branch: branch.name });
@@ -1291,6 +1293,7 @@ function setupScreen() {
     form.elements.address.value = current.address || "";
     form.elements.phone.value = current.phone || "";
     zone.value = current.timezone;
+    form.elements.late_minutes.value = current.late_minutes ?? 90;
     form.onsubmit = async (event) => {
       event.preventDefault();
       const data = new FormData(form);
@@ -1301,6 +1304,7 @@ function setupScreen() {
           address: String(data.get("address") || ""),
           phone: String(data.get("phone") || ""),
           timezone: String(data.get("timezone") || ""),
+          late_minutes: Number(data.get("late_minutes")),
         });
         showOk("Datos guardados.");
       } catch (error) {
@@ -2432,7 +2436,13 @@ async function floor(options = {}) {
   }, 5000);
   renderPickup();
   let openTables = [];
-  const LATE_TABLE_MINUTES = 90;
+  // How long is too long belongs to the branch; ninety until it says otherwise.
+  let lateMinutes = 90;
+  api("GET", "/api/v1/branch-settings" + branchQuery)
+    .then((settings) => {
+      lateMinutes = Number(settings.late_minutes) || 90;
+    })
+    .catch(() => {});
   function waitLabel(minutes) {
     const value = Number(minutes) || 0;
     if (value < 1) return "recién llegó";
@@ -2465,7 +2475,7 @@ async function floor(options = {}) {
       const chipWait = document.createElement("small");
       chipWait.textContent = waitLabel(item.minutes_open);
       // A table open for more than 90 minutes gets a warning band on top.
-      if ((Number(item.minutes_open) || 0) >= LATE_TABLE_MINUTES) {
+      if ((Number(item.minutes_open) || 0) >= lateMinutes) {
         button.classList.add("late");
         const late = document.createElement("span");
         late.className = "late-flag";

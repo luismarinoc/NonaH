@@ -1138,12 +1138,17 @@ fn a_comanda_is_marked_only_after_an_hour_and_a_half() {
     // words, the same hours, so one house has one language for a long wait.
     let floor_script = include_str!("../static/app.js");
     let floor_style = include_str!("../static/app.css");
-    assert!(script.contains("const LATE_MINUTES = 90;"));
-    assert!(floor_script.contains("const LATE_TABLE_MINUTES = 90;"));
+    // The threshold belongs to the branch now, with 90 as the house default.
+    assert!(script.contains("let lateMinutes = 90;"));
+    assert!(script.contains("/api/v1/branch-settings"));
+    assert!(floor_script.contains("let lateMinutes = 90;"));
+    assert!(floor_script.contains("/api/v1/branch-settings"));
     for mark in ["late-flag", "\"+1 h 30\""] {
         assert!(script.contains(mark), "the kitchen shows {mark}");
         assert!(floor_script.contains(mark), "and the waiter shows the same {mark}");
     }
+    assert!(script.contains("line.minutes_waiting >= lateMinutes"));
+    assert!(floor_script.contains("minutes_open) || 0) >= lateMinutes"));
     assert!(script.contains("node.classList.add(\"late\")"));
     assert!(style.contains(".comanda.late { position: relative; border: 2px solid var(--accent); padding-top: 1.55rem; }"));
     assert!(style.contains(".comanda.late .late-flag {"));
@@ -1300,4 +1305,59 @@ fn the_whole_comanda_button_sits_apart_from_each_product() {
     assert!(script.contains("if (watching || group.ids.length < 2) continue;"));
     assert!(script.contains("group.node.append(all)"), "at the foot of the comanda, not in a product row");
     assert!(style.contains(".comanda > .all-ready { width: 100%;"));
+}
+
+#[tokio::test]
+async fn each_branch_sets_how_long_is_too_long() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    let other = create_branch(&app, &admin, &company, "S02").await;
+
+    // Ninety minutes until the house says otherwise.
+    let (status, body, _) = call(&app, "GET", "/api/v1/branch-settings", Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["late_minutes"], 90);
+
+    let edit = |value: Value| {
+        let (app, admin, branch) = (app.clone(), admin.clone(), branch.clone());
+        async move {
+            let (status, body, _) = call(&app, "POST", &format!("/api/v1/branches/{branch}"), Some(&admin), Some(json!({"code": "S01", "name": "S01", "late_minutes": value}))).await;
+            (status, body)
+        }
+    };
+    let (status, body) = edit(json!(45)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["late_minutes"], 45);
+    let (_, told, _) = call(&app, "GET", "/api/v1/branch-settings", Some(&cook), None).await;
+    assert_eq!(told["late_minutes"], 45);
+    let (_, told, _) = call(&app, "GET", "/api/v1/branch-settings", Some(&waiter), None).await;
+    assert_eq!(told["late_minutes"], 45, "the waiter reads the same number");
+
+    // It belongs to one branch, not to the company.
+    let (_, branches, _) = call(&app, "GET", &format!("/api/v1/companies/{company}/branches"), Some(&admin), None).await;
+    let minutes = |id: &str| branches.as_array().unwrap().iter().find(|row| row["id"] == id).unwrap()["late_minutes"].clone();
+    assert_eq!(minutes(&branch), json!(45));
+    assert_eq!(minutes(&other), json!(90));
+
+    // The admin watching a branch reads that branch's number.
+    let (status, told, _) = call(&app, "GET", &format!("/api/v1/branch-settings?branch_id={other}"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{told}");
+    assert_eq!(told["late_minutes"], 90);
+
+    // Nonsense is refused and changes nothing.
+    for wrong in [json!(0), json!(-5), json!(100000)] {
+        let (status, body) = edit(wrong.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong} was accepted: {body}");
+    }
+    // Something that is not a number never reaches the branch either.
+    let (status, body) = edit(json!("mucho")).await;
+    assert!(status.is_client_error(), "text was accepted: {body}");
+    let (_, told, _) = call(&app, "GET", "/api/v1/branch-settings", Some(&cook), None).await;
+    assert_eq!(told["late_minutes"], 45);
+
+    // Leaving it out keeps what the branch had.
+    let (status, body, _) = call(&app, "POST", &format!("/api/v1/branches/{branch}"), Some(&admin), Some(json!({"code": "S01", "name": "Renamed"}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["late_minutes"], 45);
 }

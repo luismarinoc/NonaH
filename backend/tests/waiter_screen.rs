@@ -1162,6 +1162,15 @@ fn the_waiter_screen_announces_ready_food_until_delivered() {
     assert!(script.contains("if (adminMode) return;"));
 }
 
+/// The branch decides how long is too long, in the one place its data lives.
+#[test]
+fn the_branch_sheet_keeps_the_long_wait_minutes() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("name=\"late_minutes\""));
+    assert!(script.contains("late_minutes: Number(data.get(\"late_minutes\"))"));
+    assert!(script.contains("form.elements.late_minutes.value = current.late_minutes"));
+}
+
 #[test]
 fn the_rename_button_always_answers() {
     let script = include_str!("../static/app.js");

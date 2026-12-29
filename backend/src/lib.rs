@@ -15,7 +15,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use password::{dummy_hash, hash_password, password_acceptable, verify_password};
@@ -112,6 +112,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/memberships/revoke", post(revoke_membership))
         .route("/api/v1/branches/{id}/disable", post(disable_branch))
         .route("/api/v1/branches/{id}", post(update_branch))
+        .route("/api/v1/branch-settings", get(branch_settings))
         .route("/api/v1/assignments", post(create_assignment).get(find_assignment))
         .route("/api/v1/assignments/{id}/revoke", post(revoke_assignment))
         .route("/api/v1/me/active-branch", post(activate_branch))
@@ -402,8 +403,8 @@ async fn list_branches(
     if !actor.is_platform_admin {
         return forbidden();
     }
-    let rows = sqlx::query_as::<_, (Uuid, String, String, String, String, String)>(
-        "SELECT id, name, code, timezone, address, phone FROM branches WHERE company_id = $1 AND status = 'active' ORDER BY name",
+    let rows = sqlx::query_as::<_, (Uuid, String, String, String, Option<String>, Option<String>, i32)>(
+        "SELECT id, name, code, timezone, address, phone, late_minutes FROM branches WHERE company_id = $1 AND status = 'active' ORDER BY name",
     )
     .bind(company_id)
     .fetch_all(&state.pool)
@@ -411,13 +412,14 @@ async fn list_branches(
     let Ok(rows) = rows else {
         return internal();
     };
-    Json(json!(rows.iter().map(|(id, name, code, timezone, address, phone)| json!({
+    Json(json!(rows.iter().map(|(id, name, code, timezone, address, phone, late_minutes)| json!({
         "id": id,
         "name": name,
         "code": code,
         "timezone": timezone,
         "address": address,
-        "phone": phone
+        "phone": phone,
+        "late_minutes": late_minutes
     })).collect::<Vec<_>>()))
         .into_response()
 }
@@ -988,6 +990,29 @@ struct BranchEditBody {
     timezone: Option<String>,
     address: Option<String>,
     phone: Option<String>,
+    /// Left out, the branch keeps the minutes it already had.
+    late_minutes: Option<i32>,
+}
+
+/// What the floor and the kitchen screens need to know about the branch they
+/// are standing in. The admin may name a branch to watch.
+async fn branch_settings(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<BranchQuery>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let (_, branch_id) = match branch_scope(&state, &actor, query.branch_id).await {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
+    let minutes = sqlx::query_scalar::<_, i32>("SELECT late_minutes FROM branches WHERE id = $1")
+        .bind(branch_id)
+        .fetch_optional(&state.pool)
+        .await;
+    match minutes {
+        Ok(Some(minutes)) => Json(json!({ "late_minutes": minutes })).into_response(),
+        Ok(None) => not_found(),
+        Err(_) => internal(),
+    }
 }
 
 /// Edits a branch's name, code, contact data, and timezone. The code stays
@@ -1032,6 +1057,12 @@ async fn update_branch(
     if phone.chars().count() > 30 {
         return invalid("Phone must be 30 characters or fewer");
     }
+    let late_minutes = match body.late_minutes {
+        Some(minutes) if !(1..=1440).contains(&minutes) => {
+            return invalid("Late minutes must be between 1 and 1440");
+        }
+        other => other,
+    };
     let timezone = body.timezone.as_deref().map(str::trim).filter(|value| !value.is_empty()).unwrap_or("America/Santiago");
     let known = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_timezone_names WHERE name = $1)")
         .bind(timezone)
@@ -1042,7 +1073,10 @@ async fn update_branch(
         return error_response(StatusCode::BAD_REQUEST, "INVALID_TIMEZONE", "Timezone is not valid");
     }
     let updated = sqlx::query(
-        "UPDATE branches SET name = $2, code = $3, timezone = $4, address = $5, phone = $6 WHERE id = $1",
+        "UPDATE branches SET name = $2, code = $3, timezone = $4, address = $5, phone = $6,
+                late_minutes = COALESCE($7, late_minutes)
+         WHERE id = $1
+         RETURNING late_minutes",
     )
     .bind(branch_id)
     .bind(name)
@@ -1050,16 +1084,18 @@ async fn update_branch(
     .bind(timezone)
     .bind(address)
     .bind(phone)
-    .execute(&state.pool)
+    .bind(late_minutes)
+    .fetch_one(&state.pool)
     .await;
-    match updated {
-        Ok(_) => Json(json!({
+    match updated.map(|row| row.get::<i32, _>("late_minutes")) {
+        Ok(late_minutes) => Json(json!({
             "id": branch_id,
             "name": name,
             "code": code,
             "timezone": timezone,
             "address": address,
-            "phone": phone
+            "phone": phone,
+            "late_minutes": late_minutes
         }))
         .into_response(),
         Err(error) if is_unique_violation(&error) => {
