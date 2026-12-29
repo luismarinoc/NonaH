@@ -617,8 +617,9 @@ async fn a_login_caught_by_a_password_change_does_not_get_in() {
         .unwrap();
     let entering = app.clone();
     let entering = tokio::spawn(async move { try_login(&entering, "staff-a", "changed-password-12").await });
+    let mut waiting = false;
     for _ in 0..400 {
-        let waiting = sqlx::query_scalar::<_, bool>(
+        waiting = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
              WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO sessions%')",
         )
@@ -630,6 +631,7 @@ async fn a_login_caught_by_a_password_change_does_not_get_in() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
+    assert!(waiting, "the login must meet the reset halfway");
     reset.commit().await.unwrap();
     let (status, body) = entering.await.unwrap();
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
