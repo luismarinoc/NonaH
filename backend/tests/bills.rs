@@ -2027,3 +2027,27 @@ async fn one_menu_and_one_price_serve_every_branch_of_the_company() {
     assert_eq!(row["amount"], json!(4000));
     assert_eq!(row["priced"], json!(true));
 }
+
+#[tokio::test]
+async fn foreign_and_unpriced_products_cannot_enter_a_bill() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let other = company(&app, &admin, "E02").await;
+    let company = company(&app, &admin, "E01").await;
+    let other_branch = branch(&app, &admin, &other, "S02").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let foreign = product(&app, &admin, &other, &other_branch, "Ajeno", 9000).await;
+    let (_, unpriced) = call(&app, "POST", &format!("/api/v1/companies/{company}/products"), Some(&admin), Some(json!({"name": "Sin precio"}))).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let (status, bill) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 1"}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = bill["id"].as_str().unwrap().to_string();
+    for product_id in [json!(foreign), unpriced["id"].clone()] {
+        let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/lines"), Some(&waiter), Some(json!({"product_id": product_id, "quantity": 1}))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let (_, body) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&waiter), None).await;
+    assert_eq!(body["lines"], json!([]));
+    assert_eq!(body["total"], json!(0));
+}
