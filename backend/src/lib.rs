@@ -1,5 +1,7 @@
 mod password;
 
+use std::collections::{BTreeMap, HashMap};
+
 use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
 use axum::response::Response;
@@ -93,6 +95,8 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/companies/{id}/users", get(company_users))
         .route("/api/v1/companies/{id}/users/{user_id}/role", post(set_user_role))
         .route("/api/v1/branches/{id}/day", get(branch_day))
+        .route("/api/v1/branches/{id}/period", get(branch_period))
+        .route("/api/v1/branches/{id}/period/export", get(branch_period_export))
         .route("/api/v1/branches/{id}/events", get(branch_events))
         .route("/api/v1/branches/{id}/products", get(branch_products))
         .route("/api/v1/products/{id}/disable", post(disable_product))
@@ -535,6 +539,189 @@ async fn branch_day(
         body["date"] = json!(day);
     }
     Json(body).into_response()
+}
+
+#[derive(Deserialize)]
+struct PeriodQuery {
+    from: Option<String>,
+    to: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct PeriodLine {
+    date: String,
+    bill_id: Uuid,
+    waiter: String,
+    table_label: Option<String>,
+    service: String,
+    operation_number: Option<String>,
+    name: String,
+    quantity: i32,
+    amount: i64,
+}
+
+struct PeriodData {
+    from: String,
+    to: String,
+    branch_code: String,
+    lines: Vec<PeriodLine>,
+}
+
+// Both period endpoints use the same authorization, branch-local clock and
+// closed-line selection. The export and the on-screen report cannot diverge.
+async fn period_data(state: &AppState, headers: &HeaderMap, branch_id: Uuid, query: PeriodQuery) -> Result<PeriodData, Response> {
+    let Some(actor) = require_ready(state, headers).await else {
+        return Err(gate(state, headers).await);
+    };
+    if !actor.is_platform_admin {
+        return Err(forbidden());
+    }
+    let branch = sqlx::query_as::<_, (Uuid, String, String)>(
+        "SELECT company_id, timezone, code FROM branches WHERE id = $1 AND status = 'active'",
+    )
+    .bind(branch_id)
+    .fetch_optional(&state.pool)
+    .await;
+    let Some((company_id, timezone, branch_code)) = branch.map_err(|_| internal())? else {
+        return Err(not_found());
+    };
+    let from = summary_date(state, query.from.as_deref()).await?;
+    let to = summary_date(state, query.to.as_deref()).await?;
+    let today = sqlx::query_scalar::<_, String>("SELECT to_char((now() AT TIME ZONE $1)::date, 'YYYY-MM-DD')")
+        .bind(&timezone)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|_| internal())?;
+    let from = from.unwrap_or_else(|| today.clone());
+    let to = to.unwrap_or(today);
+    if from > to {
+        return Err(error_response(StatusCode::BAD_REQUEST, "INVALID_RANGE", "Range must start before it ends"));
+    }
+    let lines = sqlx::query_as::<_, PeriodLine>(
+        "SELECT to_char((b.closed_at AT TIME ZONE br.timezone)::date, 'YYYY-MM-DD') AS date,
+                b.id AS bill_id, u.username AS waiter, b.table_label, b.service, b.operation_number,
+                bl.name, bl.quantity, (bl.quantity::bigint * bl.unit_amount)::bigint AS amount
+         FROM bills b
+         JOIN branches br ON br.id = b.branch_id
+         JOIN users u ON u.id = b.created_by
+         JOIN bill_lines bl ON bl.bill_id = b.id
+         WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'closed'
+           AND (b.closed_at AT TIME ZONE br.timezone)::date BETWEEN $3::date AND $4::date
+         ORDER BY (b.closed_at AT TIME ZONE br.timezone)::date, b.id, bl.name, bl.id",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(&from)
+    .bind(&to)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| internal())?;
+    Ok(PeriodData { from, to, branch_code, lines })
+}
+
+async fn branch_period(
+    State(state): State<AppState>, headers: HeaderMap, Path(branch_id): Path<Uuid>, Query(query): Query<PeriodQuery>,
+) -> Response {
+    let data = match period_data(&state, &headers, branch_id, query).await {
+        Ok(data) => data,
+        Err(response) => return response,
+    };
+    let mut bills: HashMap<Uuid, (&PeriodLine, i64)> = HashMap::new();
+    let mut products: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
+    for line in &data.lines {
+        bills.entry(line.bill_id).and_modify(|(_, total)| *total += line.amount).or_insert((line, line.amount));
+        let product = products.entry(&line.name).or_default();
+        product.0 += i64::from(line.quantity);
+        product.1 += line.amount;
+    }
+    let mut by_day: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
+    let mut by_waiter: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
+    let mut by_service: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
+    for (line, total) in bills.values() {
+        for entry in [by_day.entry(&line.date).or_default(), by_waiter.entry(&line.waiter).or_default(), by_service.entry(&line.service).or_default()] {
+            entry.0 += 1;
+            entry.1 += total;
+        }
+    }
+    let total: i64 = bills.values().map(|(_, total)| total).sum();
+    let mut by_product: Vec<_> = products.into_iter().map(|(name, (quantity, amount))| json!({
+        "name": name, "quantity": quantity, "amount": amount
+    })).collect();
+    by_product.sort_by(|left, right| right["amount"].as_i64().cmp(&left["amount"].as_i64())
+        .then_with(|| left["name"].as_str().cmp(&right["name"].as_str())));
+    let mut by_waiter: Vec<_> = by_waiter.into_iter().map(|(username, (bill_count, total))| json!({
+        "username": username, "bill_count": bill_count, "total": total
+    })).collect();
+    by_waiter.sort_by(|left, right| right["total"].as_i64().cmp(&left["total"].as_i64())
+        .then_with(|| left["username"].as_str().cmp(&right["username"].as_str())));
+    Json(json!({
+        "from": data.from, "to": data.to, "total": total, "bill_count": bills.len(),
+        "by_day": by_day.into_iter().map(|(date, (bill_count, total))| json!({
+            "date": date, "bill_count": bill_count, "total": total
+        })).collect::<Vec<_>>(),
+        "by_product": by_product,
+        "by_waiter": by_waiter,
+        "by_service": by_service.into_iter().map(|(service, (bill_count, total))| json!({
+            "service": service, "bill_count": bill_count, "total": total
+        })).collect::<Vec<_>>()
+    })).into_response()
+}
+
+// A spreadsheet runs a cell that starts with =, +, - or @ as a formula, and the
+// table label is typed by a waiter. The leading quote keeps the text readable
+// and inert.
+fn csv_field(value: &str) -> String {
+    let dangerous = matches!(value.chars().next(), Some('=') | Some('+') | Some('-') | Some('@') | Some('\t') | Some('\r'));
+    let escaped = value.replace('"', "\"\"");
+    if dangerous {
+        format!("\"'{escaped}\"")
+    } else if value.contains([',', '"', '\n', '\r']) {
+        format!("\"{escaped}\"")
+    } else {
+        value.to_string()
+    }
+}
+
+// The branch code reaches a response header, where a quote or a newline would
+// be rejected and a parse would panic. Only a plain file-name shape survives.
+fn file_name_part(value: &str) -> String {
+    let cleaned: String = value
+        .chars()
+        .map(|character| if character.is_ascii_alphanumeric() { character } else { '-' })
+        .collect();
+    let trimmed = cleaned.trim_matches('-').to_string();
+    if trimmed.is_empty() { "sucursal".to_string() } else { trimmed }
+}
+
+async fn branch_period_export(
+    State(state): State<AppState>, headers: HeaderMap, Path(branch_id): Path<Uuid>, Query(query): Query<PeriodQuery>,
+) -> Response {
+    let data = match period_data(&state, &headers, branch_id, query).await {
+        Ok(data) => data,
+        Err(response) => return response,
+    };
+    let mut csv = String::from("fecha,garzon,mesa,servicio,numero_operacion,producto,cantidad,monto\n");
+    for line in data.lines {
+        let fields = [
+            csv_field(&line.date), csv_field(&line.waiter), csv_field(line.table_label.as_deref().unwrap_or("")),
+            csv_field(&line.service), csv_field(line.operation_number.as_deref().unwrap_or("")),
+            csv_field(&line.name), line.quantity.to_string(), line.amount.to_string(),
+        ];
+        csv.push_str(&fields.join(","));
+        csv.push('\n');
+    }
+    let filename = format!(
+        "attachment; filename=\"ventas-{}-{}-{}.csv\"",
+        file_name_part(&data.branch_code),
+        data.from,
+        data.to
+    );
+    let mut response = csv.into_response();
+    response.headers_mut().insert(header::CONTENT_TYPE, "text/csv; charset=utf-8".parse().unwrap());
+    if let Ok(value) = header::HeaderValue::from_str(&filename) {
+        response.headers_mut().insert(header::CONTENT_DISPOSITION, value);
+    }
+    response
 }
 
 #[derive(sqlx::FromRow)]

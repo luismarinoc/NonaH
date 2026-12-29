@@ -68,6 +68,18 @@ fn response_cookie_unused() -> Option<String> {
     None
 }
 
+async fn call_raw(app: &axum::Router, uri: &str, cookie: &str) -> (StatusCode, String, String, String) {
+    let request = Request::builder().uri(uri)
+        .header("cookie", format!("nonah_session={cookie}"))
+        .body(Body::empty()).unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let content_type = response.headers().get("content-type").and_then(|value| value.to_str().ok()).unwrap_or("").to_string();
+    let disposition = response.headers().get("content-disposition").and_then(|value| value.to_str().ok()).unwrap_or("").to_string();
+    let body = String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    (status, content_type, disposition, body)
+}
+
 async fn call_cookie(
     app: &axum::Router,
     method: &str,
@@ -1900,6 +1912,133 @@ async fn the_admin_reads_a_branch_on_the_requested_day() {
 }
 
 #[tokio::test]
+async fn the_admin_reads_closed_sales_by_day_product_waiter_and_service_over_a_period() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let apple = product(&app, &admin, &company, &branch, "Apple", 100).await;
+    let banana = product(&app, &admin, &company, &branch, "Banana", 100).await;
+    let zebra = product(&app, &admin, &company, &branch, "Zebra", 300).await;
+    let ana = waiter(&app, &admin, &company, &branch, "ana").await;
+    let beto = waiter(&app, &admin, &company, &branch, "beto").await;
+    let old = open_with_line(&app, &ana, &apple, "Mesa \"3\", ventana").await;
+    let (status, bill) = call(&app, "POST", &format!("/api/v1/bills/{old}/lines"), Some(&ana), Some(json!({"product_id": zebra, "quantity": 2}))).await;
+    assert_eq!(status, StatusCode::OK, "{bill}");
+    let (status, bill) = call(&app, "POST", &format!("/api/v1/bills/{old}/close"), Some(&ana), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{bill}");
+    shift_bill_days(&old, 2).await;
+
+    let (status, bill) = call(&app, "POST", "/api/v1/bills", Some(&beto), Some(json!({"table_label": "Para llevar", "service": "takeaway"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{bill}");
+    let second = bill["id"].as_str().unwrap();
+    for (id, quantity) in [(&apple, 1), (&banana, 2)] {
+        let (status, bill) = call(&app, "POST", &format!("/api/v1/bills/{second}/lines"), Some(&beto), Some(json!({"product_id": id, "quantity": quantity}))).await;
+        assert_eq!(status, StatusCode::OK, "{bill}");
+    }
+    let (status, bill) = call(&app, "POST", &format!("/api/v1/bills/{second}/close"), Some(&beto), Some(json!({"operation_number": "4821"}))).await;
+    assert_eq!(status, StatusCode::OK, "{bill}");
+    shift_bill_days(second, 1).await;
+
+    let current = open_with_line(&app, &ana, &zebra, "Today").await;
+    let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{current}/close"), Some(&ana), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let cancelled = open_with_line(&app, &ana, &zebra, "Cancelled").await;
+    let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{cancelled}/close"), Some(&ana), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    shift_bill_days(&cancelled, 1).await;
+    let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{cancelled}/cancel"), Some(&ana), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let _open = open_with_line(&app, &beto, &zebra, "Open").await;
+
+    let from = santiago_day(-2).await;
+    let to = santiago_day(-1).await;
+    let route = format!("/api/v1/branches/{branch}/period?from={from}&to={to}");
+    let (status, report) = call(&app, "GET", &route, Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report, json!({
+        "from": from, "to": to, "total": 1000, "bill_count": 2,
+        "by_day": [
+            {"date": from, "bill_count": 1, "total": 700},
+            {"date": to, "bill_count": 1, "total": 300}
+        ],
+        "by_product": [
+            {"name": "Zebra", "quantity": 2, "amount": 600},
+            {"name": "Apple", "quantity": 2, "amount": 200},
+            {"name": "Banana", "quantity": 2, "amount": 200}
+        ],
+        "by_waiter": [
+            {"username": "ana", "bill_count": 1, "total": 700},
+            {"username": "beto", "bill_count": 1, "total": 300}
+        ],
+        "by_service": [
+            {"service": "dine_in", "bill_count": 1, "total": 700},
+            {"service": "takeaway", "bill_count": 1, "total": 300}
+        ]
+    }));
+    let export = format!("/api/v1/branches/{branch}/period/export?from={from}&to={to}");
+    let (status, content_type, disposition, csv) = call_raw(&app, &export, &admin).await;
+    assert_eq!(status, StatusCode::OK, "{csv}");
+    assert_eq!(content_type, "text/csv; charset=utf-8");
+    assert_eq!(disposition, format!("attachment; filename=\"ventas-S01-{from}-{to}.csv\""));
+    assert_eq!(csv, format!("fecha,garzon,mesa,servicio,numero_operacion,producto,cantidad,monto\n{from},ana,\"Mesa \"\"3\"\", ventana\",dine_in,,Apple,1,100\n{from},ana,\"Mesa \"\"3\"\", ventana\",dine_in,,Zebra,2,600\n{to},beto,Para llevar,takeaway,4821,Apple,1,100\n{to},beto,Para llevar,takeaway,4821,Banana,2,200\n"));
+}
+
+#[tokio::test]
+async fn period_and_export_validate_dates_range_access_and_branch_existence() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let other = branch(&app, &admin, &company, "S02").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let item = product(&app, &admin, &company, &branch, "Item", 100).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "ana").await;
+    let bill = open_with_line(&app, &waiter, &item, "Mesa 1").await;
+    let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/close"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let today = santiago_day(0).await;
+    let yesterday = santiago_day(-1).await;
+    let (status, before) = call(&app, "GET", &format!("/api/v1/branches/{branch}/period"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    assert_eq!(before["from"], today);
+    assert_eq!(before["to"], today);
+    assert_eq!(before["total"], 100);
+    assert_eq!(before["bill_count"], 1);
+    let (disabled, _) = call(&app, "POST", &format!("/api/v1/branches/{other}/disable"), Some(&admin), Some(json!({}))).await;
+    assert_eq!(disabled, StatusCode::OK);
+    for suffix in ["period", "period/export"] {
+        let base = format!("/api/v1/branches/{branch}/{suffix}");
+        let (status, denied) = call(&app, "GET", &base, Some(&waiter), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+        assert_eq!(code(&denied), Some("FORBIDDEN"));
+        for (query, error_code, message) in [
+            (format!("?from={today}&to={yesterday}"), "INVALID_RANGE", "Range must start before it ends"),
+            ("?from=2026-13-40".to_string(), "INVALID_DATE", "Date must be YYYY-MM-DD"),
+            ("?to=2026-1-5".to_string(), "INVALID_DATE", "Date must be YYYY-MM-DD")
+        ] {
+            let (status, error) = call(&app, "GET", &format!("{base}{query}"), Some(&admin), None).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+            assert_eq!(code(&error), Some(error_code));
+            assert_eq!(error["error"]["message"], message);
+        }
+        for missing in ["00000000-0000-0000-0000-000000000000", other.as_str()] {
+            let (status, error) = call(&app, "GET", &format!("/api/v1/branches/{missing}/{suffix}"), Some(&admin), None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+            assert_eq!(code(&error), Some("NOT_FOUND"));
+        }
+    }
+    let (status, after) = call(&app, "GET", &format!("/api/v1/branches/{branch}/period"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(after, before);
+    let (status, _, disposition, csv) = call_raw(&app, &format!("/api/v1/branches/{branch}/period/export"), &admin).await;
+    assert_eq!(status, StatusCode::OK, "{csv}");
+    assert_eq!(disposition, format!("attachment; filename=\"ventas-S01-{today}-{today}.csv\""));
+    assert!(csv.contains(&format!("{today},ana,Mesa 1,dine_in,,Item,1,100")));
+}
+
+#[tokio::test]
 async fn the_admin_lists_company_users_with_their_branches_and_reassigns_them() {
     let _guard = lock().lock().await;
     let app = app().await;
@@ -2299,4 +2438,34 @@ async fn a_waiter_cannot_pick_another_branch_and_the_admin_must_name_a_real_one(
         let (status, _) = call(&app, "GET", &format!("{path}?branch_id=00000000-0000-0000-0000-000000000000"), Some(&admin), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
+}
+
+#[tokio::test]
+async fn the_export_neutralizes_spreadsheet_formulas_and_an_odd_branch_code() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S\"01").await;
+    let apple = product(&app, &admin, &company, &branch, "Apple", 100).await;
+    let ana = waiter(&app, &admin, &company, &branch, "ana").await;
+    let bill = open_with_line(&app, &ana, &apple, "=1+1").await;
+    let (status, body) = call(&app, "POST", &format!("/api/v1/bills/{bill}/close"), Some(&ana), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let today = santiago_day(0).await;
+
+    let export = format!("/api/v1/branches/{branch}/period/export?from={today}&to={today}");
+    let (status, content_type, disposition, csv) = call_raw(&app, &export, &admin).await;
+    assert_eq!(status, StatusCode::OK, "{csv}");
+    assert_eq!(content_type, "text/csv; charset=utf-8");
+    assert_eq!(
+        disposition,
+        format!("attachment; filename=\"ventas-S-01-{today}-{today}.csv\""),
+        "a quote in the branch code cannot reach the header"
+    );
+    assert_eq!(
+        csv,
+        format!("fecha,garzon,mesa,servicio,numero_operacion,producto,cantidad,monto\n{today},ana,\"'=1+1\",dine_in,,Apple,1,100\n"),
+        "a label that starts like a formula stays text"
+    );
 }

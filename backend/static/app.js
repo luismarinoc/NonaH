@@ -529,6 +529,7 @@ function setupScreen() {
       ["Carta", () => menuScreen()],
       ["Personal", () => staffScreen()],
       ["Ahora en el local", () => dayScreen()],
+      ["Ventas por período", () => periodScreen()],
       ["Datos de la sucursal", () => branchDataScreen()],
     ]) {
       const button = document.createElement("button");
@@ -1057,6 +1058,99 @@ function setupScreen() {
       row.append(label, cut);
       list.append(row);
     }
+  }
+
+  function periodScreen() {
+    screen("Ventas por período", `<form id="period-form" class="period-picker">
+      <label>Desde<input name="from" type="date" required></label>
+      <label>Hasta<input name="to" type="date" required></label>
+      <button class="primary" type="submit">Ver ventas</button>
+      <button id="period-export" type="button" disabled>Descargar CSV</button>
+    </form><p class="error"></p><div id="period-report" class="period-report" aria-live="polite"></div>`, {
+      back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }),
+      backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName,
+      branch: state.branchName, panelClass: "selling",
+    });
+    const form = document.querySelector("#period-form");
+    const from = form.elements.from;
+    const to = form.elements.to;
+    from.type = "date";
+    to.type = "date";
+    const box = document.querySelector("#period-report");
+    const download = document.querySelector("#period-export");
+    const node = (tag, text) => {
+      const element = document.createElement(tag);
+      if (text !== undefined) element.textContent = text;
+      return element;
+    };
+    const path = () => "/api/v1/branches/" + state.branchId + "/period?from=" + encodeURIComponent(from.value) + "&to=" + encodeURIComponent(to.value);
+    const table = (title, headings, rows) => {
+      const section = node("section");
+      section.className = "period-section";
+      section.append(node("h2", title));
+      const grid = node("table");
+      const head = node("thead");
+      const labels = node("tr");
+      for (const heading of headings) labels.append(node("th", heading));
+      head.append(labels);
+      const body = node("tbody");
+      for (const row of rows) {
+        const tr = node("tr");
+        for (const value of row) {
+          const cell = node("td");
+          cell.textContent = value;
+          tr.append(cell);
+        }
+        body.append(tr);
+      }
+      grid.append(head, body);
+      const scroll = node("div");
+      scroll.className = "period-scroll";
+      scroll.append(grid);
+      section.append(scroll);
+      return section;
+    };
+    const load = async () => {
+      download.disabled = true;
+      try {
+        const report = await api("GET", path());
+        from.value = report.from;
+        to.value = report.to;
+        box.replaceChildren(node("p", "Total: " + money(report.total) + " · " + report.bill_count + " cuentas cerradas"));
+        box.append(
+          table("Por día", ["Fecha", "Cuentas", "Total"], report.by_day.map((row) => [row.date, row.bill_count, money(row.total)])),
+          table("Por producto", ["Producto", "Cantidad", "Monto"], report.by_product.map((row) => [row.name, row.quantity, money(row.amount)])),
+          table("Por garzón", ["Garzón", "Cuentas", "Total"], report.by_waiter.map((row) => [row.username, row.bill_count, money(row.total)])),
+          table("Por servicio", ["Servicio", "Cuentas", "Total"], report.by_service.map((row) => [serviceLabel(row.service), row.bill_count, money(row.total)])),
+        );
+        download.disabled = false;
+        showError({ message: "" });
+      } catch (error) {
+        box.replaceChildren();
+        showError(error);
+      }
+    };
+    form.onsubmit = (event) => { event.preventDefault(); load(); };
+    form.onchange = () => { download.disabled = true; };
+    download.onclick = async () => {
+      try {
+        const response = await fetch(path().replace("/period?", "/period/export?"), { credentials: "include" });
+        if (!response.ok) {
+          const error = await response.json();
+          throw new Error(error.error?.message || "No se pudo descargar");
+        }
+        const filename = response.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1] || "ventas.csv";
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        link.click();
+        URL.revokeObjectURL(url);
+      } catch (error) {
+        showError(error);
+      }
+    };
+    load();
   }
 
   async function dayScreen(date) {

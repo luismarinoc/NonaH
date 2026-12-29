@@ -216,6 +216,21 @@ fn the_branch_day_screen_offers_today_yesterday_and_any_day() {
 }
 
 #[test]
+fn the_admin_branch_screen_offers_a_period_and_csv_download() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("[\"Ventas por período\", () => periodScreen()]"));
+    assert!(script.contains("function periodScreen()"));
+    assert!(script.contains("from.type = \"date\""));
+    assert!(script.contains("to.type = \"date\""));
+    assert!(script.contains("/period/export"));
+    assert!(script.contains("Descargar CSV"));
+    for breakdown in ["by_day", "by_product", "by_waiter", "by_service"] {
+        assert!(script.contains(breakdown));
+    }
+    assert!(script.contains("cell.textContent = value"));
+}
+
+#[test]
 fn setup_keeps_user_names_out_of_html_templates() {
     let script = include_str!("../static/app.js");
     assert!(script.contains("name.textContent = item.name"));
