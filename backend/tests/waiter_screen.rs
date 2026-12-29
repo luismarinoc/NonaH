@@ -1119,7 +1119,7 @@ fn branches_are_renamed_and_created_in_their_own_maintenance_screen() {
     let screen = part("async function branchesScreen(", "async function branchDataScreen(");
     assert!(screen.contains("Nueva sucursal"));
     assert!(screen.contains("\"/api/v1/companies/\" + item.company.id + \"/branches\""));
-    assert!(screen.contains("save.textContent = \"Cambiar nombre\""));
+    assert!(screen.contains("const save = renameButton(name);"));
 
     // The API replaces the whole branch, so a rename sends back what it keeps.
     for kept in ["address: branch.address", "phone: branch.phone", "timezone: branch.timezone"] {
@@ -1133,6 +1133,17 @@ fn branches_are_renamed_and_created_in_their_own_maintenance_screen() {
     // The API takes codes of 20 characters: longer names must not break later edits.
     assert!(script.contains("const branchCode = (name) => [...name].slice(0, 20).join(\"\").trim();"));
     assert!(!script.contains("code: name,\n          name,\n          timezone"));
+}
+
+#[test]
+fn the_rename_button_always_answers() {
+    let script = include_str!("../static/app.js");
+    // Never switched off: with the name untouched it takes the person to the field.
+    assert!(!script.contains("save.disabled = name.value"));
+    assert!(script.contains("save.textContent = \"Cambiar nombre\";"));
+    assert!(script.contains("save.textContent = \"Guardar nombre\";"));
+    assert_eq!(script.matches("const save = renameButton(name);").count(), 2, "branches and categories");
+    assert_eq!(script.matches("return editName(name, save);").count(), 2);
 }
 
 #[test]

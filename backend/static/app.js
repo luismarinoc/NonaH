@@ -515,6 +515,22 @@ function setupScreen() {
     };
   }
 
+  // Renaming in place: the button first takes the person to the name, then saves it.
+  const renameButton = (name) => {
+    const save = document.createElement("button");
+    save.type = "submit";
+    save.textContent = "Cambiar nombre";
+    name.oninput = () => {
+      save.textContent = "Guardar nombre";
+    };
+    return save;
+  };
+  const editName = (name, save) => {
+    save.textContent = "Guardar nombre";
+    name.focus();
+    name.select();
+  };
+
   // The API takes branch codes of up to 20 characters.
   const branchCode = (name) => [...name].slice(0, 20).join("").trim();
 
@@ -791,15 +807,10 @@ function setupScreen() {
         name.maxLength = 40;
         name.required = true;
         name.setAttribute("aria-label", "Nombre de " + category.name);
-        const save = document.createElement("button");
-        save.type = "submit";
-        save.textContent = "Cambiar nombre";
-        save.disabled = true;
-        name.oninput = () => {
-          save.disabled = name.value.trim() === category.name || !name.value.trim();
-        };
+        const save = renameButton(name);
         row.onsubmit = (event) => {
           event.preventDefault();
+          if (!name.value.trim() || name.value.trim() === category.name) return editName(name, save);
           run(() => api("POST", "/api/v1/categories/" + category.id, { name: name.value }));
         };
         info.append(name, meta);
@@ -1187,13 +1198,7 @@ function setupScreen() {
       info.append(name, meta);
       const actions = document.createElement("div");
       actions.className = "menu-actions";
-      const save = document.createElement("button");
-      save.type = "submit";
-      save.textContent = "Cambiar nombre";
-      save.disabled = true;
-      name.oninput = () => {
-        save.disabled = name.value.trim() === branch.name || !name.value.trim();
-      };
+      const save = renameButton(name);
       const more = document.createElement("button");
       more.type = "button";
       more.className = "back";
@@ -1203,7 +1208,7 @@ function setupScreen() {
       row.onsubmit = async (event) => {
         event.preventDefault();
         const next = name.value.trim();
-        if (!next || next === branch.name) return;
+        if (!next || next === branch.name) return editName(name, save);
         // A code taken from the name follows it, so the old name can be used again.
         const code = branchCode(branch.code === branch.name || branch.code === branchCode(branch.name) ? next : branch.code);
         try {
