@@ -1796,6 +1796,16 @@ async function floor(options = {}) {
     empty.textContent = notice;
     document.querySelector("#products").replaceChildren(empty);
   }
+  // The same product can sit in several rows: what the kitchen has and what is
+  // still a draft. The server reads a quantity as the total of all of them.
+  function productTotal(line) {
+    if (!line.needs_kitchen) return line.quantity;
+    return (bill.lines || []).filter((entry) => entry.product_id === line.product_id
+      && entry.unit_amount === line.unit_amount
+      && entry.note === line.note
+      && entry.needs_kitchen === line.needs_kitchen)
+      .reduce((sum, entry) => sum + entry.quantity, 0);
+  }
   function renderBill() {
     const lines = document.querySelector("#lines");
     lines.replaceChildren();
@@ -1836,6 +1846,7 @@ async function floor(options = {}) {
       const value = document.createElement("span");
       value.className = "price";
       value.textContent = money(line.quantity * line.unit_amount);
+      const total = productTotal(line);
       const stepper = document.createElement("div");
       stepper.className = "stepper";
       // Acting on the controls must never fold the line back.
@@ -1845,12 +1856,12 @@ async function floor(options = {}) {
       less.className = "less";
       less.textContent = "−";
       less.setAttribute("aria-label", "Uno menos");
-      less.onclick = () => setQuantity(line, line.quantity - 1);
+      less.onclick = () => setQuantity(line, total - 1);
       const qty = document.createElement("button");
       qty.type = "button";
       qty.className = "qty";
-      qty.textContent = String(line.quantity);
-      qty.setAttribute("aria-label", "Escribir cantidad");
+      qty.textContent = total === line.quantity ? String(total) : total + " en total";
+      qty.setAttribute("aria-label", "Escribir cantidad total");
       qty.onclick = () => {
         editingQuantity = true;
         const input = document.createElement("input");
@@ -1859,14 +1870,14 @@ async function floor(options = {}) {
         input.min = "0";
         input.max = "99";
         input.className = "qty-input";
-        input.value = String(line.quantity);
+        input.value = String(total);
         let done = false;
         const commit = () => {
           if (done) return;
           done = true;
           editingQuantity = false;
           const wanted = Number.parseInt(input.value, 10);
-          if (Number.isNaN(wanted) || wanted === line.quantity) {
+          if (Number.isNaN(wanted) || wanted === total) {
             renderBill();
             return;
           }
@@ -1890,7 +1901,7 @@ async function floor(options = {}) {
       more.className = "less";
       more.textContent = "+";
       more.setAttribute("aria-label", "Uno más");
-      more.onclick = () => setQuantity(line, line.quantity + 1);
+      more.onclick = () => setQuantity(line, total + 1);
       stepper.append(less, qty, more);
       const product = catalog.find((entry) => entry.id === line.product_id);
       if (product && (splitList(product.removables).length || splitList(product.choices).length)) {

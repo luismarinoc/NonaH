@@ -980,3 +980,15 @@ fn the_loud_button_is_the_one_the_waiter_can_use() {
         "an action that cannot be used right now is an outline, not a dimmed accent block"
     );
 }
+
+#[test]
+fn the_quantity_controls_work_on_the_product_total_not_on_one_row() {
+    // The server reads the quantity as the total of the sent and draft rows, so
+    // sending one row's count would make "+" remove units.
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("entry.needs_kitchen === line.needs_kitchen"));
+    assert!(script.contains("setQuantity(line, total - 1)"));
+    assert!(script.contains("setQuantity(line, total + 1)"));
+    assert!(script.contains("input.value = String(total)"));
+    assert!(!script.contains("setQuantity(line, line.quantity"));
+}

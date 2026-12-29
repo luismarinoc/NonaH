@@ -2792,6 +2792,12 @@ async fn drinks_are_settled_on_add_and_close_without_a_send_and_count_in_the_day
     assert_eq!(raised["lines"][0]["quantity"], 3);
     assert_eq!(raised["lines"][0]["round"], current["lines"][0]["round"]);
     assert_eq!(raised["lines"][0]["sent"], true);
+    let (status, moved) = call(&app, "POST", &format!("/api/v1/products/{drink}"), Some(&admin), Some(json!({"name": "Tea", "category": "Otros"}))).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    let (status, unchanged) = call(&app, "POST", &format!("/api/v1/bills/{id}/lines/{line}/quantity"), Some(&owner), Some(json!({"quantity": 3}))).await;
+    assert_eq!(status, StatusCode::OK, "{unchanged}");
+    assert_eq!(unchanged["lines"][0]["sent"], true);
+    assert_eq!(unchanged["total"], 4500);
     let (status, closed) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&owner), Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{closed}");
     assert_eq!(closed["total"], 4500);

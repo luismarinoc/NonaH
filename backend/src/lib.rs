@@ -2291,7 +2291,7 @@ async fn add_line(
     let Ok(Some((name, unit_amount, exempt))) = price else {
         return not_found();
     };
-    let inserted = merge_line(&mut tx, bill_id, body.product_id, &name, body.quantity, unit_amount, note, draft_round, exempt).await;
+    let inserted = merge_line(&mut tx, bill_id, body.product_id, &name, body.quantity, unit_amount, note, draft_round, !exempt).await;
     if inserted.is_err() || tx.commit().await.is_err() {
         return internal();
     }
@@ -2310,12 +2310,12 @@ async fn merge_line(
     unit_amount: i32,
     note: &str,
     round: i32,
-    exempt: bool,
+    needs_kitchen: bool,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
     sqlx::query(
-        "INSERT INTO bill_lines (id, bill_id, product_id, name, quantity, unit_amount, note, round, sent_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9 THEN now() ELSE NULL END)
-         ON CONFLICT (bill_id, product_id, unit_amount, note, round)
+        "INSERT INTO bill_lines (id, bill_id, product_id, name, quantity, unit_amount, note, round, sent_at, needs_kitchen)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9 THEN NULL ELSE now() END, $9)
+         ON CONFLICT (bill_id, product_id, unit_amount, note, round, needs_kitchen)
          DO UPDATE SET quantity = bill_lines.quantity + EXCLUDED.quantity",
     )
     .bind(Uuid::new_v4())
@@ -2326,7 +2326,7 @@ async fn merge_line(
     .bind(unit_amount)
     .bind(note)
     .bind(round)
-    .bind(exempt)
+    .bind(needs_kitchen)
     .execute(&mut **tx)
     .await
 }
@@ -2449,8 +2449,8 @@ async fn remove_line(
     }
     let target = sqlx::query_as::<_, (Uuid, i32, String, String, i32, bool)>(
         // Prefer the draft; only the sent round needs a cancellation notice.
-        "SELECT bl.id, bl.quantity, bl.name, bl.note, bl.round, bl.sent_at IS NOT NULL AND p.category <> $4
-         FROM bill_lines bl JOIN products p ON p.id = bl.product_id
+        "SELECT bl.id, bl.quantity, bl.name, bl.note, bl.round, bl.sent_at IS NOT NULL AND bl.needs_kitchen
+         FROM bill_lines bl
          WHERE bl.bill_id = $1 AND bl.product_id = $2 AND bl.note = $3 AND bl.quantity > 0
          ORDER BY (bl.sent_at IS NOT NULL), bl.round DESC, bl.unit_amount DESC, bl.id
          LIMIT 1 FOR UPDATE",
@@ -2458,7 +2458,6 @@ async fn remove_line(
     .bind(bill_id)
     .bind(body.product_id)
     .bind(body.note.as_deref().unwrap_or("").trim())
-    .bind(KITCHEN_EXEMPT_CATEGORY)
     .fetch_optional(&mut *tx)
     .await;
     let Ok(Some((line_id, quantity, name, note, round, sent))) = target else {
@@ -2526,13 +2525,12 @@ async fn set_line_note(
     }
     let line = sqlx::query_as::<_, (Uuid, i32, i32, String, String, i32, bool, bool)>(
         "SELECT bl.product_id, bl.unit_amount, bl.quantity, bl.note, bl.name, bl.round,
-                bl.sent_at IS NOT NULL, p.category = $3
-         FROM bill_lines bl JOIN products p ON p.id = bl.product_id
+                bl.sent_at IS NOT NULL, NOT bl.needs_kitchen
+         FROM bill_lines bl
          WHERE bl.id = $1 AND bl.bill_id = $2 FOR UPDATE OF bl",
     )
     .bind(line_id)
     .bind(bill_id)
-    .bind(KITCHEN_EXEMPT_CATEGORY)
     .fetch_optional(&mut *tx)
     .await;
     let Ok(Some((product_id, unit_amount, quantity, before, name, round, sent, exempt))) = line else {
@@ -2546,7 +2544,7 @@ async fn set_line_note(
     let twin = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM bill_lines
          WHERE bill_id = $1 AND product_id = $2 AND unit_amount = $3 AND note = $4 AND id <> $5 AND round = $6
-           AND (sent_at IS NULL OR $7)
+           AND needs_kitchen = $7 AND (sent_at IS NULL OR NOT $7)
          FOR UPDATE",
     )
     .bind(bill_id)
@@ -2555,7 +2553,7 @@ async fn set_line_note(
     .bind(&note)
     .bind(line_id)
     .bind(target_round)
-    .bind(exempt)
+    .bind(!exempt)
     .fetch_optional(&mut *tx)
     .await;
     let Ok(twin) = twin else {
@@ -2599,8 +2597,8 @@ struct QuantityBody {
 
 const MAX_LINE_QUANTITY: i32 = 99;
 
-/// Sets one line to an exact quantity so the waiter types 5 instead of tapping
-/// five times. Zero removes the line; raising sent food drafts only the extra units.
+/// Sets the total for a product, price and note on kitchen lines, taking
+/// drafts first on reduction. Exempt lines take the given quantity in place.
 async fn set_line_quantity(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2634,62 +2632,83 @@ async fn set_line_quantity(
     if status != "open" {
         return error_response(StatusCode::CONFLICT, "BILL_CLOSED", "Bill is not open");
     }
-    let line = sqlx::query_as::<_, (Uuid, i32, i32, String, String, i32, bool, bool)>(
-        "SELECT bl.product_id, bl.unit_amount, bl.quantity, bl.name, bl.note, bl.round,
-                bl.sent_at IS NOT NULL, p.category = $3
-         FROM bill_lines bl JOIN products p ON p.id = bl.product_id
+    let line = sqlx::query_as::<_, (Uuid, i32, i32, String, String, bool)>(
+        "SELECT bl.product_id, bl.unit_amount, bl.quantity, bl.name, bl.note, bl.needs_kitchen
+         FROM bill_lines bl
          WHERE bl.id = $1 AND bl.bill_id = $2 FOR UPDATE OF bl",
     )
     .bind(line_id)
     .bind(bill_id)
-    .bind(KITCHEN_EXEMPT_CATEGORY)
     .fetch_optional(&mut *tx)
     .await;
-    let Ok(Some((product_id, unit_amount, before, name, note, round, sent, exempt))) = line else {
+    let Ok(Some((product_id, unit_amount, before, name, note, needs_kitchen))) = line else {
         return not_found();
     };
-    if sent && !exempt && body.quantity > before {
-        if merge_line(&mut tx, bill_id, product_id, &name, body.quantity - before, unit_amount, &note, draft_round, false).await.is_err()
-            || tx.commit().await.is_err() {
-            return internal();
-        }
-        let label = if note.is_empty() { name } else { format!("{name} ({note})") };
-        bill_event(&state, actor.user_id, company_id, branch_id, "bill.line_quantity", bill_id, format!("{label}: {before} → {}", body.quantity)).await;
-        return bill_summary(&state, bill_id, None).await;
-    }
-    if before == body.quantity {
-        return bill_summary(&state, bill_id, None).await;
-    }
-    let changed = if body.quantity == 0 {
-        sqlx::query("DELETE FROM bill_lines WHERE id = $1 AND bill_id = $2")
-            .bind(line_id)
-            .bind(bill_id)
-            .execute(&mut *tx)
-            .await
-    } else {
-        sqlx::query(
-            "UPDATE bill_lines
-             SET ready = CASE WHEN $3 > quantity THEN false ELSE ready END, quantity = $3
-             WHERE id = $1 AND bill_id = $2",
+    let original_total = if needs_kitchen {
+        // The bill lock serializes all waiter edits. Include every round of
+        // this kitchen key, but never a settled line from a different family.
+        let rows = sqlx::query_as::<_, (Uuid, i32, i32, bool)>(
+            "SELECT id, quantity, round, sent_at IS NOT NULL FROM bill_lines
+             WHERE bill_id = $1 AND product_id = $2 AND unit_amount = $3 AND note = $4 AND needs_kitchen
+             ORDER BY (sent_at IS NOT NULL), (id <> $5), round DESC, id FOR UPDATE",
         )
-        .bind(line_id)
         .bind(bill_id)
-        .bind(body.quantity)
-        .execute(&mut *tx)
-        .await
+        .bind(product_id)
+        .bind(unit_amount)
+        .bind(&note)
+        .bind(line_id)
+        .fetch_all(&mut *tx)
+        .await;
+        let Ok(rows) = rows else { return internal() };
+        let total: i64 = rows.iter().map(|row| i64::from(row.1)).sum();
+        if i64::from(body.quantity) > total {
+            let extra = (i64::from(body.quantity) - total) as i32;
+            if merge_line(&mut tx, bill_id, product_id, &name, extra, unit_amount, &note, draft_round, true).await.is_err() {
+                return internal();
+            }
+        } else if i64::from(body.quantity) < total {
+            let mut remaining = total - i64::from(body.quantity);
+            for (id, quantity, line_round, is_sent) in rows {
+                if remaining == 0 { break; }
+                let withdrawn = remaining.min(i64::from(quantity)) as i32;
+                let changed = if withdrawn == quantity {
+                    sqlx::query("DELETE FROM bill_lines WHERE id = $1").bind(id).execute(&mut *tx).await
+                } else {
+                    sqlx::query("UPDATE bill_lines SET quantity = quantity - $2 WHERE id = $1")
+                        .bind(id).bind(withdrawn).execute(&mut *tx).await
+                };
+                if changed.is_err() || (is_sent && record_kitchen_void(&mut tx, company_id, branch_id, bill_id, line_round, &name, withdrawn, &note).await.is_err()) {
+                    return internal();
+                }
+                remaining -= i64::from(withdrawn);
+            }
+        } else {
+            drop(tx);
+            return bill_summary(&state, bill_id, None).await;
+        }
+        total
+    } else {
+        if before == body.quantity {
+            drop(tx);
+            return bill_summary(&state, bill_id, None).await;
+        }
+        let changed = if body.quantity == 0 {
+            sqlx::query("DELETE FROM bill_lines WHERE id = $1 AND bill_id = $2")
+                .bind(line_id).bind(bill_id).execute(&mut *tx).await
+        } else {
+            sqlx::query("UPDATE bill_lines SET quantity = $3 WHERE id = $1 AND bill_id = $2")
+                .bind(line_id).bind(bill_id).bind(body.quantity).execute(&mut *tx).await
+        };
+        match changed {
+            Ok(changed) if changed.rows_affected() == 1 => {}
+            Ok(_) => return not_found(),
+            Err(_) => return internal(),
+        }
+        i64::from(before)
     };
-    match changed {
-        Ok(changed) if changed.rows_affected() == 1 => {}
-        Ok(_) => return not_found(),
-        Err(_) => return internal(),
-    }
-    if (sent && !exempt && body.quantity < before && record_kitchen_void(&mut tx, company_id, branch_id, bill_id, round, &name, before - body.quantity, &note).await.is_err())
-        || tx.commit().await.is_err() {
-        return internal();
-    }
+    if tx.commit().await.is_err() { return internal(); }
     let label = if note.is_empty() { name } else { format!("{name} ({note})") };
-    let detail = format!("{label}: {before} → {}", body.quantity);
-    bill_event(&state, actor.user_id, company_id, branch_id, "bill.line_quantity", bill_id, detail).await;
+    bill_event(&state, actor.user_id, company_id, branch_id, "bill.line_quantity", bill_id, format!("{label}: {original_total} → {}", body.quantity)).await;
     bill_summary(&state, bill_id, None).await
 }
 
@@ -3246,11 +3265,9 @@ async fn cancel_bill(
         Ok(Some(before)) => {
             let lines = sqlx::query_as::<_, (i32, String, String, i32)>(
                 "SELECT bl.round, bl.name, bl.note, bl.quantity FROM bill_lines bl
-                 JOIN products p ON p.id = bl.product_id
-                 WHERE bl.bill_id = $1 AND bl.sent_at IS NOT NULL AND bl.ready = false AND p.category <> $2",
+                 WHERE bl.bill_id = $1 AND bl.sent_at IS NOT NULL AND bl.ready = false AND bl.needs_kitchen",
             )
             .bind(bill_id)
-            .bind(KITCHEN_EXEMPT_CATEGORY)
             .fetch_all(&mut *tx)
             .await;
             let Ok(lines) = lines else {
@@ -3476,7 +3493,7 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
     .await
     .unwrap_or(0);
     let lines = sqlx::query_as::<_, BillLineRow>(
-        "SELECT id, product_id, name, quantity, unit_amount, note, ready, round, sent_at IS NOT NULL AS sent FROM bill_lines WHERE bill_id = $1 ORDER BY name, note, id",
+        "SELECT id, product_id, name, quantity, unit_amount, note, ready, round, sent_at IS NOT NULL AS sent, needs_kitchen FROM bill_lines WHERE bill_id = $1 ORDER BY name, note, id",
     )
     .bind(bill_id)
     .fetch_all(&state.pool)
@@ -3498,7 +3515,8 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
             "note": line.note,
             "ready": line.ready,
             "round": line.round,
-            "sent": line.sent
+            "sent": line.sent,
+            "needs_kitchen": line.needs_kitchen
         })).collect::<Vec<_>>()
     }))
     .into_response()
@@ -3506,6 +3524,7 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
 
 #[derive(sqlx::FromRow)]
 struct BillLineRow {
+    needs_kitchen: bool,
     id: Uuid,
     product_id: Uuid,
     name: String,
@@ -3826,14 +3845,12 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap) -> Res
                 GREATEST(0, floor(extract(epoch FROM (now() - bl.sent_at)) / 60))::integer
          FROM bills b
          JOIN bill_lines bl ON bl.bill_id = b.id
-         JOIN products p ON p.id = bl.product_id
          WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'open' AND bl.sent_at IS NOT NULL AND bl.ready = false
-           AND p.category <> $3
+           AND bl.needs_kitchen
          ORDER BY bl.sent_at, b.id, bl.name, bl.note, bl.id",
     )
     .bind(company_id)
     .bind(branch_id)
-    .bind(KITCHEN_EXEMPT_CATEGORY)
     .fetch_all(&state.pool)
     .await;
     let Ok(rows) = rows else {

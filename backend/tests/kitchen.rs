@@ -743,10 +743,90 @@ async fn increasing_sent_food_only_sends_the_extra_units_in_the_next_round() {
 }
 
 #[tokio::test]
-async fn raising_a_sent_line_twice_merges_into_one_draft() {
+async fn moving_food_into_drinks_does_not_settle_existing_drafts() {
     let _guard = lock().lock().await;
     let app = app().await;
-    let (admin, company, branch, waiter, _) = round_fixture(&app).await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    let product = format!("/api/v1/companies/{company}/products");
+    let (status, food, _) = call(&app, "POST", &product, Some(&admin), Some(json!({"name": "Soup"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{food}");
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/branches/{branch}/prices"), Some(&admin), Some(json!({"product_id": food["id"], "amount": 2500}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, bill, _) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{bill}");
+    let id = bill["id"].as_str().unwrap();
+    let add = format!("/api/v1/bills/{id}/lines");
+    let (status, original, _) = call(&app, "POST", &add, Some(&waiter), Some(json!({"product_id": food["id"], "quantity": 2}))).await;
+    assert_eq!(status, StatusCode::OK, "{original}");
+    let original_id = original["lines"][0]["id"].as_str().unwrap();
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/products/{}", food["id"].as_str().unwrap()), Some(&admin), Some(json!({"name": "Soup", "category": "Bebidas"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, current, _) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{current}");
+    assert_eq!(current["lines"][0]["id"], original_id);
+    assert_eq!(current["lines"][0]["sent"], false);
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, extra, _) = call(&app, "POST", &add, Some(&waiter), Some(json!({"product_id": food["id"], "quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK, "{extra}");
+    assert_eq!(extra["lines"].as_array().unwrap().len(), 2);
+    assert!(extra["lines"].as_array().unwrap().iter().any(|row| row["id"] != original_id && row["quantity"] == 1 && row["sent"] == true));
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, pending, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{pending}");
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    assert_eq!(pending[0]["id"], original_id);
+    assert_eq!(pending[0]["quantity"], 2);
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/lines/{original_id}/quantity"), Some(&waiter), Some(json!({"quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{notices}");
+    assert_eq!(notices.as_array().unwrap().len(), 1);
+    assert_eq!(notices[0]["quantity"], 1);
+}
+
+#[tokio::test]
+async fn moving_a_drink_out_of_drinks_does_not_queue_its_settled_line() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    let (status, drink, _) = call(&app, "POST", &format!("/api/v1/companies/{company}/products"), Some(&admin), Some(json!({"name": "Tea", "category": "Bebidas"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{drink}");
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/branches/{branch}/prices"), Some(&admin), Some(json!({"product_id": drink["id"], "amount": 1500}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, bill, _) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{bill}");
+    let id = bill["id"].as_str().unwrap();
+    let add = format!("/api/v1/bills/{id}/lines");
+    let (status, settled, _) = call(&app, "POST", &add, Some(&waiter), Some(json!({"product_id": drink["id"], "quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK, "{settled}");
+    assert_eq!(settled["lines"][0]["sent"], true);
+    assert_eq!(settled["lines"][0]["needs_kitchen"], false);
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/products/{}", drink["id"].as_str().unwrap()), Some(&admin), Some(json!({"name": "Tea", "category": "Otros"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, pending, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{pending}");
+    assert_eq!(pending, json!([]));
+    let (status, added, _) = call(&app, "POST", &add, Some(&waiter), Some(json!({"product_id": drink["id"], "quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    assert_eq!(added["lines"].as_array().unwrap().len(), 2);
+    assert!(added["lines"].as_array().unwrap().iter().any(|row| row["sent"] == false));
+    let (status, pending, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{pending}");
+    assert_eq!(pending, json!([]));
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/cancel"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{notices}");
+    assert_eq!(notices, json!([]));
+}
+
+#[tokio::test]
+async fn raising_a_sent_line_twice_sets_the_total_without_double_charging() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
     let bill = add_bill(&app, &admin, &waiter, &company, &branch, "Soup", "Mesa 1").await;
     let (_, current, _) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&waiter), None).await;
     let line = current["lines"][0]["id"].as_str().unwrap();
@@ -760,6 +840,59 @@ async fn raising_a_sent_line_twice_merges_into_one_draft() {
     assert_eq!(draft["quantity"], 1);
     let (status, second, _) = call(&app, "POST", &set, Some(&waiter), Some(json!({"quantity": 4}))).await;
     assert_eq!(status, StatusCode::OK, "{second}");
-    assert_eq!(second["lines"].as_array().unwrap().len(), 2);
-    assert!(second["lines"].as_array().unwrap().iter().any(|row| row["id"] == draft_id && row["quantity"] == 3 && row["round"] == 2 && row["sent"] == false));
+    let rows = second["lines"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|row| row["id"] == line && row["quantity"] == 2 && row["sent"] == true));
+    assert!(rows.iter().any(|row| row["id"] == draft_id && row["quantity"] == 2 && row["round"] == 2 && row["sent"] == false));
+    assert_eq!(second["total"], 10000);
+    let (status, unchanged, _) = call(&app, "POST", &set, Some(&waiter), Some(json!({"quantity": 4}))).await;
+    assert_eq!(status, StatusCode::OK, "{unchanged}");
+    assert_eq!(unchanged["lines"], second["lines"]);
+    assert_eq!(unchanged["total"], 10000);
+    let (status, sent, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let (status, pending, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{pending}");
+    assert_eq!(pending.as_array().unwrap().len(), 2);
+    assert!(pending.as_array().unwrap().iter().any(|row| row["round"] == 2 && row["quantity"] == 2));
+}
+
+#[tokio::test]
+async fn lowering_a_sent_line_uses_the_draft_before_notifying_the_kitchen() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    let bill = add_bill(&app, &admin, &waiter, &company, &branch, "Soup", "Mesa 1").await;
+    let (_, current, _) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&waiter), None).await;
+    let line = current["lines"][0]["id"].as_str().unwrap();
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let set = format!("/api/v1/bills/{bill}/lines/{line}/quantity");
+    let (status, raised, _) = call(&app, "POST", &set, Some(&waiter), Some(json!({"quantity": 4}))).await;
+    assert_eq!(status, StatusCode::OK, "{raised}");
+    let (status, lowered, _) = call(&app, "POST", &set, Some(&waiter), Some(json!({"quantity": 3}))).await;
+    assert_eq!(status, StatusCode::OK, "{lowered}");
+    assert_eq!(lowered["total"], 7500);
+    assert!(lowered["lines"].as_array().unwrap().iter().any(|row| row["id"] == line && row["quantity"] == 2 && row["sent"] == true));
+    assert!(lowered["lines"].as_array().unwrap().iter().any(|row| row["quantity"] == 1 && row["sent"] == false));
+    let (_, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(notices, json!([]));
+    let (status, lowered, _) = call(&app, "POST", &set, Some(&waiter), Some(json!({"quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK, "{lowered}");
+    assert_eq!(lowered["total"], 2500);
+    assert_eq!(lowered["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(lowered["lines"][0]["quantity"], 1);
+    assert_eq!(lowered["lines"][0]["sent"], true);
+    let (status, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{notices}");
+    assert_eq!(notices.as_array().unwrap().len(), 1);
+    assert_eq!(notices[0]["quantity"], 1);
+    let (status, empty, _) = call(&app, "POST", &set, Some(&waiter), Some(json!({"quantity": 0}))).await;
+    assert_eq!(status, StatusCode::OK, "{empty}");
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["lines"], json!([]));
+    let (status, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{notices}");
+    assert_eq!(notices.as_array().unwrap().len(), 2);
+    assert!(notices.as_array().unwrap().iter().all(|notice| notice["quantity"] == 1));
 }
