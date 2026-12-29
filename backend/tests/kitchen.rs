@@ -392,6 +392,68 @@ async fn lowering_and_merging_sent_lines_records_only_the_disappearing_units() {
     assert_eq!(day, json!({"total": 0, "bill_count": 0, "lines": []}));
 }
 
+#[tokio::test]
+async fn served_kitchen_script_groups_rounds_and_reads_cancellations() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let response = app.oneshot(Request::builder().uri("/kitchen.js").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let script = String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(script.contains("/api/v1/kitchen/lines"));
+    assert!(script.contains("/api/v1/kitchen/voids"));
+    assert!(script.contains("/api/v1/kitchen/voids/") && script.contains("/dismiss"));
+    assert!(script.contains("line.round") && script.contains("line.bill_id"));
+    assert!(script.contains("Comanda ") && script.contains("ANULADO") && script.contains("Descartar"));
+    assert!(script.contains("setInterval(refresh, 10000)"));
+    assert!(!script.contains("innerHTML"));
+}
+
+#[tokio::test]
+async fn served_kitchen_styles_emphasize_cancellations() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let response = app.oneshot(Request::builder().uri("/kitchen.css").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let css = String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(css.contains(".void") && css.contains("line-through"));
+}
+
+#[tokio::test]
+async fn cook_sees_a_sent_cancellation_until_dismissing_it() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (status, _, cookie) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username": "admin", "password": "temporary-pass-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let admin = cookie.unwrap();
+    let (status, _, _) = call(&app, "POST", "/api/v1/auth/change-password", Some(&admin), Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let waiter = user(&app, &admin, &company, &branch, "server", "waiter").await;
+    let cook = user(&app, &admin, &company, &branch, "cook", "kitchen").await;
+    activate(&app, &waiter, &branch).await;
+    activate(&app, &cook, &branch).await;
+    let bill = add_bill(&app, &admin, &waiter, &company, &branch, "Sopa", "Mesa 1").await;
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, catalog, _) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines/remove"), Some(&waiter), Some(json!({"product_id": catalog[0]["id"]}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{notices}");
+    let notices = notices.as_array().unwrap();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["table_label"], "Mesa 1");
+    assert_eq!(notices[0]["round"], 1);
+    assert_eq!(notices[0]["quantity"], 1);
+    assert_eq!(notices[0]["name"], "Sopa");
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/kitchen/voids/{}/dismiss", notices[0]["id"].as_str().unwrap()), Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, after, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after, json!([]));
+}
+
 #[test]
 fn kitchen_page_uses_safe_text_and_session_header() {
     let html = include_str!("../static/kitchen.html");

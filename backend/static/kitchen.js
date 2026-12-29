@@ -119,29 +119,86 @@ async function refresh() {
     }
     if (!response.ok) throw new Error("No se pueden consultar las comandas.");
     const lines = await response.json();
+    const voidResponse = await fetch("/api/v1/kitchen/voids", {
+      credentials: "include",
+      headers: { "X-Nonah-Request": "1" },
+    });
+    if (voidResponse.status === 401) {
+      loginForm();
+      return;
+    }
+    if (!voidResponse.ok) throw new Error("No se pueden consultar las anulaciones.");
+    const voids = await voidResponse.json();
     linesNode.replaceChildren();
-    let lateCount = 0;
-    for (const line of lines) {
-      const row = document.createElement("li");
-      if (line.minutes_waiting >= 15) {
-        row.classList.add("late");
-        lateCount++;
-      }
+    for (const notice of voids) {
+      const card = document.createElement("li");
+      card.className = "void";
+      const label = document.createElement("strong");
+      label.className = "void-label";
+      label.textContent = "ANULADO";
       const table = document.createElement("span");
       table.className = "table";
-      table.textContent = line.table_label || "Sin mesa";
-      if (line.service === "takeaway") {
-        const togo = document.createElement("strong");
-        togo.className = "togo";
-        togo.textContent = "PARA LLEVAR";
-        table.append(" ", togo);
+      table.textContent = (notice.table_label || "Sin mesa") + " · Comanda " + notice.round;
+      const item = document.createElement("span");
+      item.className = "item void-item";
+      item.textContent = notice.quantity + " × " + notice.name + (notice.note ? " (" + notice.note + ")" : "");
+      const ago = document.createElement("span");
+      ago.className = "waiting";
+      ago.textContent = "Hace " + notice.minutes_ago + " min";
+      const dismiss = document.createElement("button");
+      dismiss.type = "button";
+      dismiss.textContent = "Descartar";
+      dismiss.onclick = async () => {
+        try {
+          await api("POST", "/api/v1/kitchen/voids/" + notice.id + "/dismiss");
+          refresh();
+        } catch (error) {
+          statusNode.textContent = error.message;
+        }
+      };
+      card.append(label, table, item, ago, dismiss);
+      linesNode.append(card);
+    }
+    const groups = new Map();
+    let lateCount = 0;
+    for (const line of lines) {
+      const key = line.bill_id + ":" + line.round;
+      let group = groups.get(key);
+      if (!group) {
+        group = document.createElement("li");
+        group.className = "comanda";
+        if (line.minutes_waiting >= 15) {
+          group.classList.add("late");
+          lateCount++;
+        }
+        const table = document.createElement("span");
+        table.className = "table";
+        table.textContent = line.table_label || "Sin mesa";
+        if (line.service === "takeaway") {
+          const togo = document.createElement("strong");
+          togo.className = "togo";
+          togo.textContent = "PARA LLEVAR";
+          table.append(" ", togo);
+        }
+        const round = document.createElement("strong");
+        round.className = "round";
+        round.textContent = "Comanda " + line.round;
+        const waiting = document.createElement("span");
+        waiting.className = "waiting";
+        waiting.textContent = line.minutes_waiting + " min";
+        const heading = document.createElement("header");
+        heading.className = "comanda-heading";
+        heading.append(table, round, waiting);
+        const items = document.createElement("ul");
+        items.className = "comanda-lines";
+        group.append(heading, items);
+        linesNode.append(group);
+        groups.set(key, group);
       }
+      const row = document.createElement("li");
       const item = document.createElement("span");
       item.className = "item";
       item.textContent = line.quantity + " × " + line.name + (line.note ? " (" + line.note + ")" : "");
-      const waiting = document.createElement("span");
-      waiting.className = "waiting";
-      waiting.textContent = line.minutes_waiting + " min";
       const done = document.createElement("button");
       done.type = "button";
       done.textContent = "Listo";
@@ -153,10 +210,10 @@ async function refresh() {
         });
         refresh();
       };
-      row.append(table, item, waiting, done);
-      linesNode.append(row);
+      row.append(item, done);
+      group.querySelector(".comanda-lines").append(row);
     }
-    statusNode.textContent = (lines.length ? `${lines.length} líneas abiertas` : "No hay líneas abiertas.") + (lateCount ? ` · ${lateCount} demoradas` : "");
+    statusNode.textContent = (lines.length ? `${lines.length} líneas abiertas` : "No hay líneas abiertas.") + (lateCount ? ` · ${lateCount} demoradas` : "") + (voids.length ? ` · ${voids.length} anulaciones pendientes` : "");
   } catch (error) {
     statusNode.textContent = error.message;
   }
