@@ -43,3 +43,16 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
 - L5. Risk item 3: this changes the unique key of `bill_lines` and the merge that every waiter action depends on. T5 is mandatory.
 - L9. Second independent verification (2026-12-29) on `8757815` confirmed the note correction, its single notice, the cancellation notices and the unchanged ready answer, and found one defect the fix had introduced: mapping every zero-row close to `UNSENT_LINES`. A concurrent close or cancel would have told the waiter to send products that were not there. `close_refusal` now re-reads the bill and answers the truth: unsent draft, cancelled, or already closed (the idempotent summary). Its non-draft branches are only reachable through a real race, so they carry no deterministic test; the draft branch is covered by `closing_statement_rejects_a_draft_and_leaves_the_bill_open`.
 - L10. The concurrency guarantee of the close guard rests on `add_line` holding the bill row with `SELECT ... FOR UPDATE`: the closing `UPDATE` waits for that lock and Postgres re-evaluates its condition against the committed row, where the new draft is visible. That argument now lives as a comment next to the statement.
+
+## Second round of requirements (2026-12-29)
+
+- S6. "si en la mesa piden solo bebida, eso no tiene que pasar por cocina. Es decir, que no tiene que salir el botón de enviar a cocina"
+  User decision, asked and answered: the rule is fixed by family, "Bebidas nunca pasa por cocina". The risk was stated before deciding: a prepared drink living in that family (a fresh juice, a coffee) would never reach the kitchen and nobody would make it. The family name therefore lives in exactly one constant, so changing the rule is one line.
+  Check: a table holding only drinks has nothing to send, the send button stays off, and the close is not blocked. A drink never appears in the kitchen and never produces a cancellation notice.
+- S7. "a pesar de que se envió a cocina, poder modificar. Si yo actualizo lo de la mesa, que cocina vea la actualización"
+  Check: raising the quantity of a line the kitchen already has no longer answers an error. The extra units become a draft in the current round, which the waiter sends; the kitchen sees them as a later round and never re-reads the units it already made.
+
+## Tasks, second round
+
+- T7 [S6] worker — a line of the exempt family is born already settled and never reaches the kitchen or its notices. Commit: pending
+- T8 [S7] worker — raising a sent line moves the extra units into the draft round instead of refusing. Commit: pending

@@ -44,32 +44,45 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--brand-stone); }
-main { max-width: 70rem; margin: auto; padding: 1.5rem; }
-h1 { font-size: 2.5rem; }
+main { max-width: 100%; margin: auto; padding: 1rem 1.25rem; }
+h1 { font-size: 1.6rem; margin: 0 0 0.2rem; }
 ul { list-style: none; padding: 0; display: grid; gap: 1rem; }
-li { padding: 1.25rem; border: 1px solid var(--muted); border-radius: 0.75rem; }
-.table { display: block; color: var(--accent); font-size: 1.25rem; }
-.item { display: block; font-size: 2rem; font-weight: 700; }
-#status { color: var(--stone-200); }
+/* A cook works several tables at once, so the comandas tile across the screen
+   instead of stacking into one enormous column. Each card stays wide enough to
+   read a product name without wrapping. */
+#lines { grid-template-columns: repeat(auto-fill, minmax(21rem, 1fr)); align-items: start; }
+li { padding: 0.9rem 1rem; border: 1px solid var(--muted); border-radius: 0.75rem; }
+.table { display: block; color: var(--accent); font-size: 1.15rem; font-weight: 800; }
+.item { display: block; font-size: 1.2rem; font-weight: 700; line-height: 1.25; }
+#status { color: var(--stone-200); font-size: 0.9rem; }
+/* The button is what a cook hits with a busy hand, so it is a real target, not
+   a browser default pill next to oversized text. */
+button { min-height: 2.6rem; padding: 0 1rem; border: 1px solid var(--line-strong); border-radius: 0.5rem; background: var(--ink-750); color: var(--text); font: inherit; font-size: 0.95rem; font-weight: 700; cursor: pointer; }
+button:hover { background: var(--ink-850); }
+#logout { min-height: 2rem; font-size: 0.85rem; font-weight: 600; }
 
 li { background: var(--ink-950); border-color: var(--line); box-shadow: 0 1px 2px rgb(20 41 80 / 0.10); }
 .togo { display: inline-block; margin-left: 0.4rem; padding: 0.1rem 0.5rem; border-radius: 0.4rem; background: var(--accent); color: var(--on-accent); font-size: 0.9rem; letter-spacing: 0.06em; }
-.waiting { display: block; font-size: 1.3rem; font-weight: 700; }
+/* How long the kitchen has been waiting is the one number that decides what to
+   cook next, so it stays the loudest thing in the card. */
+.waiting { display: block; font-size: 1.5rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .late { background: #7b1717; border: 4px solid #ffcf61; color: #fff; }
 .late .table { color: #ffcf61; }
 
-.comanda-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.5rem 1rem; padding-bottom: 0.75rem; border-bottom: 2px solid currentColor; }
+.comanda-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.3rem 0.8rem; padding-bottom: 0.5rem; border-bottom: 2px solid currentColor; }
 .comanda-heading .table { margin-right: auto; }
-.round { font-size: 1.35rem; }
+/* Only a later round says anything to a cook: this table already ordered once. */
+.round { font-size: 0.85rem; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; padding: 0.15rem 0.5rem; border-radius: 0.4rem; background: var(--accent); color: var(--on-accent); }
 .comanda-lines { display: grid; gap: 0; }
-.comanda-lines li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; padding: 0.8rem 0; border: 0; border-radius: 0; border-bottom: 1px solid var(--line); background: transparent; box-shadow: none; }
+.comanda-lines li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.6rem; padding: 0.5rem 0; border: 0; border-radius: 0; border-bottom: 1px solid var(--line); background: transparent; box-shadow: none; }
 .comanda-lines li:last-child { border-bottom: 0; padding-bottom: 0; }
-.comanda-lines .item { flex: 1 1 15rem; }
+.comanda-lines .item { flex: 1 1 11rem; }
 .late .comanda-lines li { border-color: #ffcf61; }
+.late button { background: #ffcf61; border-color: #ffcf61; color: #3a1111; }
 
 .void { border: 4px solid var(--danger); background: #fff0e9; }
-.void-label { display: inline-block; padding: 0.2rem 0.7rem; background: var(--danger); color: #fff; font-size: 1.5rem; letter-spacing: 0.08em; }
+.void-label { display: inline-block; padding: 0.15rem 0.6rem; border-radius: 0.4rem; background: var(--danger); color: #fff; font-size: 1.05rem; font-weight: 800; letter-spacing: 0.08em; }
 .void .table { margin-top: 0.5rem; color: var(--danger-text); }
 .void-item { text-decoration: line-through; text-decoration-thickness: 0.12em; }
 .void .waiting { color: var(--danger-text); }
-.void button { margin-top: 0.5rem; font-size: 1.2rem; }
+.void button { margin-top: 0.5rem; background: var(--danger); border-color: var(--danger); color: #fff; }

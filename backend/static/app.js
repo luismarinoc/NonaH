@@ -1572,7 +1572,7 @@ async function floor(options = {}) {
           <span class="kpi-label">Total a pagar</span>
           <strong id="total"></strong>
         </div>
-        <button class="primary" id="send" type="button" disabled>Enviar a cocina (0)</button>
+        <button id="send" type="button" disabled>Enviar a cocina</button>
         <button class="primary" id="close" type="button">Cerrar cuenta</button>
         <label class="quiet-field">Nota extra<input id="line-note" maxlength="80" autocomplete="off" placeholder="Opcional"></label>
         <div class="quiet">
@@ -1920,10 +1920,17 @@ async function floor(options = {}) {
     if (open) paintService(ticketService, bill.service || "dine_in");
     const draftCount = (bill.lines || []).filter((line) => line.sent === false)
       .reduce((sum, line) => sum + line.quantity, 0);
+    // The loud button is always the one the waiter can actually use. While a
+    // product has not reached the kitchen, sending is the next step and closing
+    // is refused anyway, so they swap places instead of competing.
     const send = document.querySelector("#send");
-    send.textContent = "Enviar a cocina (" + draftCount + ")";
-    send.disabled = !open || draftCount === 0;
-    document.querySelector("#close").disabled = !open;
+    const close = document.querySelector("#close");
+    const pending = open && draftCount > 0;
+    send.textContent = pending ? "Enviar a cocina (" + draftCount + ")" : "Enviar a cocina";
+    send.disabled = !pending;
+    send.classList.toggle("primary", pending);
+    close.classList.toggle("primary", !pending);
+    close.disabled = !open;
     document.querySelector("#cancel").disabled = !open;
     if (open && (bill.lines || []).length === 0) {
       const hint = document.createElement("p");

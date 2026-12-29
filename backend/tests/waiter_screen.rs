@@ -956,3 +956,27 @@ fn removing_every_draft_leaves_the_table_open_with_an_explanation() {
     let close = resolve.find("await closeBill()").expect("close call");
     assert!(guard < close, "the empty table is handled before the close is attempted");
 }
+
+/// Sending is the step the waiter repeats all night and closing is refused
+/// while a draft exists, so the loud button must follow what can be done.
+#[test]
+fn the_loud_button_is_the_one_the_waiter_can_use() {
+    let script = include_str!("../static/app.js");
+    assert!(
+        script.contains("send.classList.toggle(\"primary\", pending)"),
+        "sending becomes primary while something is waiting"
+    );
+    assert!(
+        script.contains("close.classList.toggle(\"primary\", !pending)"),
+        "closing steps back while something is waiting"
+    );
+    assert!(
+        script.contains("<button id=\"send\" type=\"button\" disabled>"),
+        "the markup does not start with two competing primary buttons"
+    );
+    let style = include_str!("../static/app.css");
+    assert!(
+        style.contains(".ticket button:disabled"),
+        "an action that cannot be used right now is an outline, not a dimmed accent block"
+    );
+}

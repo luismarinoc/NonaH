@@ -404,7 +404,7 @@ async fn served_kitchen_script_groups_rounds_and_reads_cancellations() {
     assert!(script.contains("/api/v1/kitchen/voids"));
     assert!(script.contains("/api/v1/kitchen/voids/") && script.contains("/dismiss"));
     assert!(script.contains("line.round") && script.contains("line.bill_id"));
-    assert!(script.contains("Comanda ") && script.contains("ANULADO") && script.contains("Descartar"));
+    assert!(script.contains("ª vuelta") && script.contains("ANULADO") && script.contains("Descartar"));
     assert!(script.contains("setInterval(refresh, 10000)"));
     assert!(!script.contains("innerHTML"));
 }
@@ -593,4 +593,55 @@ fn kitchen_page_uses_safe_text_and_session_header() {
     assert!(script.contains("X-Nonah-Request"));
     assert!(script.contains("textContent"));
     assert!(!script.contains("innerHTML"));
+}
+
+/// The ten second refresh used to rebuild the login form while a cook was
+/// typing into it, wiping the fields mid word. A form owns the screen until it
+/// is submitted, and a refused login has to say so.
+#[test]
+fn the_refresh_never_rebuilds_a_form_the_cook_is_typing_into() {
+    let script = include_str!("../static/kitchen.js");
+    assert!(script.contains("if (mode !== \"lines\") return;"), "refresh is guarded");
+    assert!(script.contains("if (mode === \"login\") return;"), "the login form is not rebuilt");
+    assert!(script.contains("if (mode === \"password\") return;"), "the password form is not rebuilt");
+    let refresh = script.split("async function refresh()").nth(1).expect("refresh exists");
+    let guard = refresh.find("if (mode !== \"lines\") return;").expect("guard");
+    let fetch = refresh.find("fetch(\"/api/v1/kitchen/lines\"").expect("fetch");
+    assert!(guard < fetch, "the guard runs before the screen is touched");
+    let login = script.split("function loginForm()").nth(1).expect("loginForm exists");
+    assert!(
+        login.contains("statusNode.textContent = error.message"),
+        "a refused login tells the cook why"
+    );
+}
+
+/// The cook reads the count from across the kitchen, so it must agree in
+/// number: "1 comanda demorada", never "1 demoradas".
+#[test]
+fn the_status_line_agrees_in_number() {
+    let script = include_str!("../static/kitchen.js");
+    for singular in ["línea abierta", "comanda demorada", "anulación pendiente"] {
+        assert!(script.contains(singular), "missing the singular form {singular}");
+    }
+    for plural in ["líneas abiertas", "comandas demoradas", "anulaciones pendientes"] {
+        assert!(script.contains(plural), "missing the plural form {plural}");
+    }
+    assert!(!script.contains("${lateCount} demoradas"), "the bare plural is gone");
+}
+
+/// A cook reads several tables at once on one screen. The comandas tile instead
+/// of stacking, the product line is readable without being enormous, and the
+/// button is a real target. The round number is internal bookkeeping: only a
+/// later round is named, and in words a cook uses.
+#[test]
+fn the_kitchen_screen_fits_several_comandas_and_drops_the_jargon() {
+    let script = include_str!("../static/kitchen.js");
+    assert!(!script.contains("Comanda "), "the round number is not shown as jargon");
+    assert!(script.contains("line.round > 1"), "only a later round is marked");
+    assert!(script.contains("ª vuelta"), "and it is named in words a cook uses");
+
+    let style = include_str!("../static/kitchen.css");
+    assert!(style.contains("#lines { grid-template-columns: repeat(auto-fill"), "comandas tile across the screen");
+    assert!(style.contains(".item { display: block; font-size: 1.2rem"), "the product line is readable, not enormous");
+    assert!(style.contains("button { min-height: 2.6rem"), "the button is a real target");
 }

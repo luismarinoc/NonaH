@@ -1,6 +1,10 @@
 const statusNode = document.querySelector("#status");
 const linesNode = document.querySelector("#lines");
 
+// What the screen is showing. The ten second refresh must never rebuild a form
+// the cook is typing into: replacing those nodes wipes the fields mid word.
+let mode = "lines";
+
 async function api(method, path, body) {
   const response = await fetch(path, {
     method,
@@ -18,6 +22,8 @@ async function api(method, path, body) {
 }
 
 function loginForm() {
+  if (mode === "login") return;
+  mode = "login";
   linesNode.replaceChildren();
   const form = document.createElement("form");
   const user = document.createElement("input");
@@ -36,14 +42,22 @@ function loginForm() {
   form.append(user, password, submit);
   form.onsubmit = async (event) => {
     event.preventDefault();
-    await api("POST", "/api/v1/auth/login", { username: user.value, password: password.value });
-    await enterSession();
+    try {
+      await api("POST", "/api/v1/auth/login", { username: user.value, password: password.value });
+      await enterSession();
+    } catch (error) {
+      // Without this the cook types a wrong password and the screen says
+      // nothing at all.
+      statusNode.textContent = error.message;
+    }
   };
   linesNode.append(form);
   statusNode.textContent = "Inicia sesión con el usuario de cocina.";
 }
 
 function passwordForm() {
+  if (mode === "password") return;
+  mode = "password";
   linesNode.replaceChildren();
   const form = document.createElement("form");
   const current = document.createElement("input");
@@ -61,11 +75,15 @@ function passwordForm() {
   form.append(current, next, submit);
   form.onsubmit = async (event) => {
     event.preventDefault();
-    await api("POST", "/api/v1/auth/change-password", {
-      current_password: current.value,
-      new_password: next.value,
-    });
-    await enterSession();
+    try {
+      await api("POST", "/api/v1/auth/change-password", {
+        current_password: current.value,
+        new_password: next.value,
+      });
+      await enterSession();
+    } catch (error) {
+      statusNode.textContent = error.message;
+    }
   };
   linesNode.append(form);
   statusNode.textContent = "Cambia la contraseña temporal.";
@@ -82,6 +100,7 @@ async function enterSession() {
     if (branches.length === 1) {
       await api("POST", "/api/v1/me/active-branch", { branch_id: branches[0].branch_id });
     } else {
+      mode = "branches";
       linesNode.replaceChildren();
       for (const branch of branches) {
         const button = document.createElement("button");
@@ -89,6 +108,7 @@ async function enterSession() {
         button.textContent = branch.name;
         button.onclick = async () => {
           await api("POST", "/api/v1/me/active-branch", { branch_id: branch.branch_id });
+          mode = "lines";
           refresh();
         };
         linesNode.append(button);
@@ -97,10 +117,13 @@ async function enterSession() {
       return;
     }
   }
+  mode = "lines";
   refresh();
 }
 
 async function refresh() {
+  // A form owns the screen until the cook submits it.
+  if (mode !== "lines") return;
   try {
     const response = await fetch("/api/v1/kitchen/lines", {
       credentials: "include",
@@ -138,7 +161,7 @@ async function refresh() {
       label.textContent = "ANULADO";
       const table = document.createElement("span");
       table.className = "table";
-      table.textContent = (notice.table_label || "Sin mesa") + " · Comanda " + notice.round;
+      table.textContent = (notice.table_label || "Sin mesa") + (notice.round > 1 ? " · " + notice.round + "ª vuelta" : "");
       const item = document.createElement("span");
       item.className = "item void-item";
       item.textContent = notice.quantity + " × " + notice.name + (notice.note ? " (" + notice.note + ")" : "");
@@ -180,15 +203,23 @@ async function refresh() {
           togo.textContent = "PARA LLEVAR";
           table.append(" ", togo);
         }
-        const round = document.createElement("strong");
-        round.className = "round";
-        round.textContent = "Comanda " + line.round;
         const waiting = document.createElement("span");
         waiting.className = "waiting";
         waiting.textContent = line.minutes_waiting + " min";
         const heading = document.createElement("header");
         heading.className = "comanda-heading";
-        heading.append(table, round, waiting);
+        heading.append(table);
+        // The round number means nothing to a cook. What matters is whether the
+        // table already ordered before, so the first round says nothing and a
+        // later one is marked as what it is: more food for a table being served.
+        if (line.round > 1) {
+          const again = document.createElement("strong");
+          again.className = "round";
+          again.textContent = line.round + "ª vuelta";
+          again.title = "Esta mesa ya había pedido antes";
+          heading.append(again);
+        }
+        heading.append(waiting);
         const items = document.createElement("ul");
         items.className = "comanda-lines";
         group.append(heading, items);
@@ -213,7 +244,14 @@ async function refresh() {
       row.append(item, done);
       group.querySelector(".comanda-lines").append(row);
     }
-    statusNode.textContent = (lines.length ? `${lines.length} líneas abiertas` : "No hay líneas abiertas.") + (lateCount ? ` · ${lateCount} demoradas` : "") + (voids.length ? ` · ${voids.length} anulaciones pendientes` : "");
+    // The count is read at a glance from across the kitchen, so it has to say
+    // "1 comanda demorada", never "1 demoradas". The late count is comandas,
+    // not lines: a whole block waits together.
+    const count = (total, one, many) => `${total} ${total === 1 ? one : many}`;
+    statusNode.textContent =
+      (lines.length ? count(lines.length, "línea abierta", "líneas abiertas") : "No hay líneas abiertas.") +
+      (lateCount ? ` · ${count(lateCount, "comanda demorada", "comandas demoradas")}` : "") +
+      (voids.length ? ` · ${count(voids.length, "anulación pendiente", "anulaciones pendientes")}` : "");
   } catch (error) {
     statusNode.textContent = error.message;
   }
