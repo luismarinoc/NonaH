@@ -915,3 +915,15 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 }
 .assign-row[hidden] { display: none; }
 .assign-row input { min-height: 2.6rem; width: 100%; }
+
+/* Food waiting at the kitchen: table, what to carry, and one button. It stays
+   in view while the waiter scrolls the menu. */
+.pickup { position: sticky; top: 0.5rem; z-index: 5; margin-bottom: 0.8rem; padding: 0.7rem 0.9rem; border-radius: 1rem; background: var(--ok-text); color: #fff; }
+.pickup[hidden] { display: none; }
+.pickup h2 { margin: 0 0 0.3rem; color: #fff; font-size: 0.85rem; letter-spacing: 0.08em; text-transform: uppercase; }
+.pickup ul { display: grid; max-height: 40vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.pickup li { display: flex; align-items: center; gap: 0.8rem; padding: 0.4rem 0; }
+.pickup li + li { border-top: 1px solid rgb(255 255 255 / 0.3); }
+.pickup li strong { flex: none; font-size: 1.1rem; }
+.pickup li span { flex: 1; min-width: 0; }
+.pickup li button { flex: none; min-height: 2.75rem; border-color: #fff; background: #fff; color: var(--ok-text); font-weight: 700; }

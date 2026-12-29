@@ -16,7 +16,17 @@
       <a href="/">← Volver a administración</a>
       <label>Cocina de <select id="watch-branch"></select></label>
     </div>
-    <ul id="lines" aria-label="Comandas abiertas"></ul>
+    <ul id="lines" aria-label="Avisos"></ul>
+    <div class="zones" id="zones" hidden>
+      <section aria-labelledby="room-title">
+        <h2 id="room-title">En el local <span id="room-count"></span></h2>
+        <ul class="zone-lines" id="room-lines"></ul>
+      </section>
+      <section aria-labelledby="togo-title">
+        <h2 id="togo-title">Para llevar <span id="togo-count"></span></h2>
+        <ul class="zone-lines" id="togo-lines"></ul>
+      </section>
+    </div>
   </main>
 </body>
 </html>

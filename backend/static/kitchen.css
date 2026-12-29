@@ -50,7 +50,17 @@ ul { list-style: none; padding: 0; display: grid; gap: 1rem; }
 /* A cook works several tables at once, so the comandas tile across the screen
    instead of stacking into one enormous column. Each card stays wide enough to
    read a product name without wrapping. */
-#lines { grid-template-columns: repeat(auto-fill, minmax(21rem, 1fr)); align-items: start; }
+#lines { grid-template-columns: repeat(auto-fill, minmax(min(100%, 21rem), 1fr)); align-items: start; }
+.zone-lines { grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); align-items: start; margin: 0; }
+.zones { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; align-items: start; }
+.zones[hidden] { display: none; }
+.zones section + section { padding-left: 1.5rem; border-left: 2px solid var(--line-strong); }
+.zones h2 { display: flex; align-items: baseline; gap: 0.6rem; margin: 0 0 0.8rem; font-size: 1.2rem; }
+.zones h2 span { color: var(--stone-200); font-size: 1rem; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) {
+  .zones { grid-template-columns: minmax(0, 1fr); }
+  .zones section + section { padding: 1.2rem 0 0; border-left: 0; border-top: 2px solid var(--line-strong); }
+}
 li { padding: 0.9rem 1rem; border: 1px solid var(--muted); border-radius: 0.75rem; }
 .table { display: block; color: var(--accent); font-size: 1.15rem; font-weight: 800; }
 .item { display: block; font-size: 1.2rem; font-weight: 700; line-height: 1.25; }
@@ -66,7 +76,6 @@ button:hover { background: var(--ink-850); }
 #logout { min-height: 2rem; font-size: 0.85rem; font-weight: 600; }
 
 li { background: var(--ink-950); border-color: var(--line); box-shadow: 0 1px 2px rgb(20 41 80 / 0.10); }
-.togo { display: inline-block; margin-left: 0.4rem; padding: 0.1rem 0.5rem; border-radius: 0.4rem; background: var(--accent); color: var(--on-accent); font-size: 0.9rem; letter-spacing: 0.06em; }
 /* How long the kitchen has been waiting is the one number that decides what to
    cook next, so it stays the loudest thing in the card. */
 .waiting { display: block; font-size: 1.5rem; font-weight: 800; font-variant-numeric: tabular-nums; }
@@ -89,3 +98,10 @@ li { background: var(--ink-950); border-color: var(--line); box-shadow: 0 1px 2p
 .void-item { text-decoration: line-through; text-decoration-thickness: 0.12em; }
 .void .waiting { color: var(--danger-text); }
 .void button { margin-top: 0.5rem; background: var(--danger); border-color: var(--danger); color: #fff; }
+
+/* The cooking order inside each zone. */
+.turn { align-self: center; display: grid; place-items: center; min-width: 2.1rem; height: 2.1rem; padding: 0 0.4rem; border-radius: 0.5rem; background: var(--brand-indigo); color: #fff; font-size: 1.15rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+/* Finishes the whole comanda: at its foot, away from each product's "Listo". */
+.comanda > .all-ready { width: 100%; margin-top: 1.1rem; border: 2px solid var(--ok-text); color: var(--ok-text); }
+.comanda > .all-ready:hover { background: var(--ok-text); color: #fff; }
+.none { background: transparent; border-style: dashed; border-color: var(--line-strong); box-shadow: none; color: var(--stone-200); font-size: 0.95rem; }

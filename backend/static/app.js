@@ -1806,6 +1806,32 @@ function waiterBranch(me) {
   return (me.context && me.context.branch_name) || "";
 }
 
+// Food already announced with a sound, kept while the page lives so moving
+// between screens does not ring twice for the same plate.
+const announced = new Set();
+let audio = null;
+// Browsers only allow sound after a touch, so the first one prepares it.
+document.addEventListener("pointerdown", () => {
+  const Audio = window.AudioContext || window.webkitAudioContext;
+  if (!Audio) return;
+  audio = audio || new Audio();
+  if (audio.state === "suspended") audio.resume().catch(() => {});
+});
+function chime() {
+  if (!audio || audio.state !== "running") return;
+  [880, 1175].forEach((pitch, index) => {
+    const start = audio.currentTime + index * 0.18;
+    const tone = audio.createOscillator();
+    const volume = audio.createGain();
+    tone.frequency.value = pitch;
+    volume.gain.setValueAtTime(0.35, start);
+    volume.gain.exponentialRampToValueAtTime(0.001, start + 0.35);
+    tone.connect(volume).connect(audio.destination);
+    tone.start(start);
+    tone.stop(start + 0.36);
+  });
+}
+
 // The waiter screen. With options.branchId it runs for the admin: every open
 // table of that branch (with its waiter), that branch's menu, and no Día panel.
 async function floor(options = {}) {
@@ -1816,6 +1842,10 @@ async function floor(options = {}) {
   // The line whose big controls are open, kept by id across the 5-second refresh.
   let openLine = null;
   screen("Cuenta", `
+    <section class="pickup" id="pickup" aria-live="polite" hidden>
+      <h2>Listo para retirar</h2>
+      <ul id="pickup-list"></ul>
+    </section>
     <div class="sell">
       <div class="catalog-side">
         <section class="zone tables-zone">
@@ -2341,6 +2371,66 @@ async function floor(options = {}) {
       /* the next tap shows the error */
     }
   }, 5000);
+  const pickup = document.querySelector("#pickup");
+  let pickupAsk = 0;
+  async function renderPickup() {
+    // The notice belongs to the waiter who serves the table.
+    if (adminMode) return;
+    // An answer asked before "Entregado" must not bring the plate back.
+    const ask = ++pickupAsk;
+    let waiting;
+    try {
+      waiting = await api("GET", "/api/v1/bills/ready");
+    } catch (_error) {
+      return;
+    }
+    if (ask !== pickupAsk || !pickup.isConnected) return;
+    let fresh = false;
+    const list = document.querySelector("#pickup-list");
+    list.replaceChildren();
+    for (const item of waiting) {
+      for (const line of item.lines) {
+        if (announced.has(line.id)) continue;
+        announced.add(line.id);
+        fresh = true;
+      }
+      const row = document.createElement("li");
+      const table = document.createElement("strong");
+      table.textContent = item.table_label || "Mesa";
+      const what = document.createElement("span");
+      // The same product with different notes is one thing to carry.
+      const amounts = new Map();
+      for (const line of item.lines) amounts.set(line.name, (amounts.get(line.name) || 0) + line.quantity);
+      what.textContent = [...amounts].map(([name, quantity]) => quantity + " " + name).join(", ");
+      const done = document.createElement("button");
+      done.type = "button";
+      done.textContent = "Entregado";
+      done.setAttribute("aria-label", "Entregado " + table.textContent);
+      done.onclick = async () => {
+        done.disabled = true;
+        try {
+          await api("POST", "/api/v1/bills/" + item.bill_id + "/delivered", {
+            line_ids: item.lines.map((line) => line.id),
+          });
+          // The same line can be corrected, cooked and announced again.
+          for (const line of item.lines) announced.delete(line.id);
+          await renderPickup();
+        } catch (error) {
+          done.disabled = false;
+          showError(error);
+        }
+      };
+      row.append(table, what, done);
+      list.append(row);
+    }
+    pickup.hidden = waiting.length === 0;
+    if (fresh) chime();
+  }
+  const pickupTimer = setInterval(() => {
+    if (pickup.isConnected) renderPickup();
+    else clearInterval(pickupTimer);
+  }, 5000);
+  renderPickup();
   let openTables = [];
   const LATE_TABLE_MINUTES = 90;
   function waitLabel(minutes) {

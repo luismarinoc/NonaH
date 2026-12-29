@@ -1,5 +1,14 @@
 const statusNode = document.querySelector("#status");
 const linesNode = document.querySelector("#lines");
+const zonesNode = document.querySelector("#zones");
+
+// Forms and cancellations use #lines; the comandas live in the two zones.
+function clearBoard() {
+  linesNode.replaceChildren();
+  document.querySelector("#room-lines").replaceChildren();
+  document.querySelector("#togo-lines").replaceChildren();
+  zonesNode.hidden = true;
+}
 
 // What the screen is showing. The ten second refresh must never rebuild a form
 // the cook is typing into: replacing those nodes wipes the fields mid word.
@@ -29,7 +38,7 @@ async function api(method, path, body) {
 function loginForm() {
   if (mode === "login") return;
   mode = "login";
-  linesNode.replaceChildren();
+  clearBoard();
   const form = document.createElement("form");
   const user = document.createElement("input");
   user.name = "username";
@@ -64,7 +73,7 @@ function loginForm() {
 function passwordForm() {
   if (mode === "password") return;
   mode = "password";
-  linesNode.replaceChildren();
+  clearBoard();
   const form = document.createElement("form");
   const current = document.createElement("input");
   current.type = "password";
@@ -144,7 +153,7 @@ async function watchBranches() {
     scope = "?branch_id=" + encodeURIComponent(picker.value);
     history.replaceState(null, "", "?branch=" + encodeURIComponent(picker.value));
     mode = "lines";
-    linesNode.replaceChildren();
+    clearBoard();
     statusNode.textContent = "Cargando comandas…";
     refresh();
   };
@@ -164,7 +173,7 @@ async function chooseBranch(me) {
       await api("POST", "/api/v1/me/active-branch", { branch_id: branches[0].branch_id });
     } else {
       mode = "branches";
-      linesNode.replaceChildren();
+      clearBoard();
       for (const branch of branches) {
         const button = document.createElement("button");
         button.type = "button";
@@ -221,7 +230,7 @@ async function refresh() {
     if (!voidResponse.ok) throw new Error("No se pueden consultar las anulaciones.");
     const voids = await voidResponse.json();
     if (asked !== scope || mode !== "lines") return;
-    linesNode.replaceChildren();
+    clearBoard();
     for (const notice of voids) {
       const card = document.createElement("li");
       card.className = "void";
@@ -252,32 +261,43 @@ async function refresh() {
       if (!watching) card.append(dismiss);
       linesNode.append(card);
     }
+    zonesNode.hidden = false;
+    const roomZone = { list: document.querySelector("#room-lines"), count: document.querySelector("#room-count"), turn: 0 };
+    const togoZone = { list: document.querySelector("#togo-lines"), count: document.querySelector("#togo-count"), turn: 0 };
+    const finish = async (path, body) => {
+      try {
+        await api("POST", path, body);
+        refresh();
+      } catch (error) {
+        statusNode.textContent = error.message;
+      }
+    };
     const groups = new Map();
     let lateCount = 0;
     for (const line of lines) {
       const key = line.bill_id + ":" + line.round;
       let group = groups.get(key);
       if (!group) {
-        group = document.createElement("li");
-        group.className = "comanda";
+        const zone = line.service === "takeaway" ? togoZone : roomZone;
+        const node = document.createElement("li");
+        node.className = "comanda";
+        // The server sends the longest wait first, so this is the cooking order.
+        const turn = document.createElement("span");
+        turn.className = "turn";
+        turn.textContent = String(++zone.turn);
+        turn.setAttribute("aria-label", "Turno " + zone.turn);
         if (line.minutes_waiting >= 15) {
           lateCount++;
         }
         const table = document.createElement("span");
         table.className = "table";
         table.textContent = line.table_label || "Sin mesa";
-        if (line.service === "takeaway") {
-          const togo = document.createElement("strong");
-          togo.className = "togo";
-          togo.textContent = "PARA LLEVAR";
-          table.append(" ", togo);
-        }
         const waiting = document.createElement("span");
         waiting.className = "waiting";
         waiting.textContent = line.minutes_waiting + " min";
         const heading = document.createElement("header");
         heading.className = "comanda-heading";
-        heading.append(table);
+        heading.append(turn, table);
         // The round number means nothing to a cook. What matters is whether the
         // table already ordered before, so the first round says nothing and a
         // later one is marked as what it is: more food for a table being served.
@@ -291,8 +311,9 @@ async function refresh() {
         heading.append(waiting);
         const items = document.createElement("ul");
         items.className = "comanda-lines";
-        group.append(heading, items);
-        linesNode.append(group);
+        node.append(heading, items);
+        zone.list.append(node);
+        group = { node, items, ids: [] };
         groups.set(key, group);
       }
       const row = document.createElement("li");
@@ -302,17 +323,30 @@ async function refresh() {
       const done = document.createElement("button");
       done.type = "button";
       done.textContent = "Listo";
-      done.onclick = async () => {
-        await fetch("/api/v1/kitchen/lines/" + line.id + "/ready", {
-          method: "POST",
-          credentials: "include",
-          headers: { "X-Nonah-Request": "1" },
-        });
-        refresh();
-      };
+      done.onclick = () => finish("/api/v1/kitchen/lines/" + line.id + "/ready");
       row.append(item);
       if (!watching) row.append(done);
-      group.querySelector(".comanda-lines").append(row);
+      group.items.append(row);
+      group.ids.push(line.id);
+    }
+    // With a single product "Listo" already finishes the comanda.
+    for (const group of groups.values()) {
+      if (watching || group.ids.length < 2) continue;
+      const all = document.createElement("button");
+      all.type = "button";
+      all.className = "all-ready";
+      all.textContent = "Todo";
+      all.title = "Toda la orden está lista";
+      all.onclick = () => finish("/api/v1/kitchen/ready", { line_ids: group.ids });
+      group.node.append(all);
+    }
+    for (const zone of [roomZone, togoZone]) {
+      zone.count.textContent = String(zone.turn);
+      if (zone.turn) continue;
+      const none = document.createElement("li");
+      none.className = "none";
+      none.textContent = "Sin pedidos";
+      zone.list.append(none);
     }
     // The count is read at a glance from across the kitchen, so it has to say
     // "1 comanda demorada", never "1 demoradas". The late count is comandas,

@@ -116,3 +116,16 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
 - L20. User asked for 7 or 8 test orders in Independencia: 8 bills named "Prueba mesa N" / "Prueba llevar N" were loaded in the real database on 2026-12-29, 6 closed ($105.700) and 2 open. Remove when the user asks.
 - L21. User: «Necesito que todas las cocinas se vean en este mismo formato, ya que la de Huechuraba se ve con otros colores.» It was not the branch: comandas over 15 minutes turned dark red. They now keep one look; the minutes and the "demoradas" count stay.
 - L22. User: «Lo único que necesito es que el botón de listo se note más. Y no hablo de agrandar las letras, sino que cambie los colores para que se vea bien.» "Listo" is filled green, same size. Kitchen tests failed first, then 26 green; seen in the browser.
+
+## Kitchen order and pickup notice (2026-12-29)
+
+- S19. "darle una lógica parecida al cocinero, porque si no, el cocinero no va a saber en qué orden". Chosen: longest wait first, numbered 1, 2, 3 in each zone.
+- S20. "separar lo que es la comida del local y la comida para llevar". Chosen: two zones on screen at once, "En el local" and "Para llevar".
+- S21. "Cuando le dé "listo", necesito que el garzón se entere de otra forma. De qué mesa y qué producto. Solo la mesa, no hay que dar demasiada información." Chosen: one row per table with its products, on every "Listo", a short sound, and it stays until "Entregado".
+
+- S22. «Necesito tener también un botón que diga "Todo", porque tiene un botón individual que dice "Listo", pero necesito un botón que no esté en el mismo lugar, que se le pueda dar todo. Como que toda la orden está lista.»
+
+- T22 [S19, S20] parent — kitchen zones and numbers, screen only.
+- T23 [S21] parent — migration 020 `bill_lines.pickup_since`, `GET /api/v1/bills/ready`, `POST /api/v1/bills/{id}/delivered`, notice on the waiter screen.
+- L23. User, verbatim: «Así como hicimos con el orden de las mesas y ciertas reglas que le dimos a la mesa para el garzón, necesito también darle una lógica parecida al cocinero, porque si no, el cocinero no va a saber en qué orden. Igual necesito separar lo que es la comida del local y la comida para llevar. Ayúdame a plantear algo elegante y profesional. Cuando le dé "listo", necesito que el garzón se entere de otra forma. De qué mesa y qué producto. Solo la mesa, no hay que dar demasiada información.» The four proposed options were chosen by the user.
+- T24 [S22] parent — `POST /api/v1/kitchen/ready` with the lines the cook saw; "Todo" at the foot of a comanda with two or more products.

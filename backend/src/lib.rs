@@ -142,10 +142,13 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/catalog", get(catalog))
         .route("/api/v1/bills/current", get(current_bill))
         .route("/api/v1/bills/open", get(open_bills))
+        .route("/api/v1/bills/ready", get(ready_bills))
+        .route("/api/v1/bills/{id}/delivered", post(mark_delivered))
         .route("/api/v1/bills/suggested-names", get(suggested_names))
         .route("/api/v1/bills/today", get(todays_bills))
         .route("/api/v1/kitchen/lines", get(kitchen_lines))
         .route("/api/v1/kitchen/lines/{id}/ready", post(mark_line_ready))
+        .route("/api/v1/kitchen/ready", post(mark_lines_ready))
         .route("/api/v1/kitchen/voids", get(kitchen_voids))
         .route("/api/v1/kitchen/voids/{id}/dismiss", post(dismiss_kitchen_void))
         .layer(middleware::from_fn(require_csrf))
@@ -4282,48 +4285,128 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap, Query(
     .into_response()
 }
 
-async fn mark_line_ready(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(line_id): Path<Uuid>,
-) -> Response {
-    let Some(actor) = require_ready(&state, &headers).await else {
-        return gate(&state, &headers).await;
+#[derive(Deserialize)]
+struct LineIds {
+    line_ids: Vec<Uuid>,
+}
+
+async fn mark_line_ready(State(state): State<AppState>, headers: HeaderMap, Path(line_id): Path<Uuid>) -> Response {
+    match finish_lines(&state, &headers, &[line_id]).await {
+        Ok(_) => Json(json!({ "ready": true })).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// Finishes a whole comanda. The cook names the lines they saw, so food that
+/// arrived a moment ago is never marked by accident.
+async fn mark_lines_ready(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<LineIds>) -> Response {
+    match finish_lines(&state, &headers, &input.line_ids).await {
+        Ok(count) => Json(json!({ "ready": count })).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// Marks sent food as ready and starts its pickup notice, in one statement.
+async fn finish_lines(state: &AppState, headers: &HeaderMap, line_ids: &[Uuid]) -> Result<u64, Response> {
+    let Some(actor) = require_ready(state, headers).await else {
+        return Err(gate(state, headers).await);
     };
-    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
-        return forbidden();
+    let Some((company_id, branch_id)) = live_context(state, &actor).await else {
+        return Err(forbidden());
     };
-    let authorized = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(
-            SELECT 1 FROM user_branches
-            WHERE user_id = $1 AND company_id = $2 AND branch_id = $3
-              AND role = 'kitchen' AND status = 'active'
-         )",
-    )
-    .bind(actor.user_id)
-    .bind(company_id)
-    .bind(branch_id)
-    .fetch_one(&state.pool)
-    .await
-    .unwrap_or(false);
-    if !authorized {
-        return forbidden();
+    if !kitchen_authorized(state, actor.user_id, company_id, branch_id).await {
+        return Err(forbidden());
     }
     let updated = sqlx::query(
-        "UPDATE bill_lines SET ready = true
-         WHERE id = $1 AND ready = false AND sent_at IS NOT NULL AND bill_id IN (
+        "UPDATE bill_lines SET ready = true, pickup_since = now()
+         WHERE id = ANY($1) AND ready = false AND sent_at IS NOT NULL AND bill_id IN (
             SELECT id FROM bills
             WHERE company_id = $2 AND branch_id = $3 AND status = 'open'
          )",
     )
-    .bind(line_id)
+    .bind(line_ids)
     .bind(company_id)
     .bind(branch_id)
     .execute(&state.pool)
     .await;
     match updated {
-        Ok(result) if result.rows_affected() == 1 => Json(json!({ "ready": true })).into_response(),
-        Ok(_) => not_found(),
+        Ok(result) if result.rows_affected() > 0 => Ok(result.rows_affected()),
+        Ok(_) => Err(not_found()),
+        Err(_) => Err(internal()),
+    }
+}
+
+/// Food the kitchen finished and the waiter has not delivered yet, one entry
+/// per table, the longest wait first.
+async fn ready_bills(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let rows = sqlx::query_as::<_, (Uuid, Option<String>, Value)>(
+        "SELECT b.id, b.table_label,
+                jsonb_agg(jsonb_build_object('id', bl.id, 'name', bl.name, 'quantity', bl.quantity)
+                          ORDER BY bl.pickup_since, bl.sent_at, bl.name, bl.note, bl.id)
+         FROM bills b
+         JOIN bill_lines bl ON bl.bill_id = b.id
+         WHERE b.company_id = $1 AND b.branch_id = $2 AND b.created_by = $3 AND b.status = 'open'
+           AND bl.ready AND bl.pickup_since IS NOT NULL
+         GROUP BY b.id
+         ORDER BY min(bl.pickup_since), b.id",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(actor.user_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    Json(json!(rows.iter().map(|(bill_id, table_label, lines)| json!({
+        "bill_id": bill_id,
+        "table_label": table_label,
+        "lines": lines
+    })).collect::<Vec<_>>()))
+    .into_response()
+}
+
+/// The waiter took the food to the table. Only the lines they saw are cleared:
+/// something finished in the meantime keeps its notice.
+async fn mark_delivered(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bill_id): Path<Uuid>,
+    Json(input): Json<LineIds>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let own = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4)",
+    )
+    .bind(bill_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(actor.user_id)
+    .fetch_one(&state.pool)
+    .await;
+    match own {
+        Ok(true) => {}
+        Ok(false) => return not_found(),
+        Err(_) => return internal(),
+    }
+    let cleared = sqlx::query("UPDATE bill_lines SET pickup_since = NULL WHERE bill_id = $1 AND id = ANY($2) AND ready")
+        .bind(bill_id)
+        .bind(&input.line_ids)
+        .execute(&state.pool)
+        .await;
+    match cleared {
+        Ok(_) => Json(json!({ "delivered": true })).into_response(),
         Err(_) => internal(),
     }
 }

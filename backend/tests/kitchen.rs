@@ -637,7 +637,7 @@ fn the_kitchen_screen_fits_several_comandas_and_drops_the_jargon() {
     assert!(script.contains("ª vuelta"), "and it is named in words a cook uses");
 
     let style = include_str!("../static/kitchen.css");
-    assert!(style.contains("#lines { grid-template-columns: repeat(auto-fill"), "comandas tile across the screen");
+    assert!(style.contains(".zone-lines { grid-template-columns: repeat(auto-fill"), "comandas tile across their zone");
     assert!(style.contains(".item { display: block; font-size: 1.2rem"), "the product line is readable, not enormous");
     assert!(style.contains("button { min-height: 2.6rem"), "the button is a real target");
 }
@@ -1139,4 +1139,148 @@ fn every_comanda_keeps_the_same_look_however_long_it_waits() {
     assert!(script.contains("line.minutes_waiting + \" min\""));
     assert!(script.contains("line.minutes_waiting >= 15"));
     assert!(script.contains("comandas demoradas"));
+}
+
+#[test]
+fn the_kitchen_separates_the_room_from_takeaway_and_numbers_the_order() {
+    let html = include_str!("../static/kitchen.html");
+    let script = include_str!("../static/kitchen.js");
+    let style = include_str!("../static/kitchen.css");
+    assert!(html.contains("En el local") && html.contains("Para llevar"));
+    assert!(html.contains("id=\"room-lines\"") && html.contains("id=\"togo-lines\""));
+    assert!(script.contains("line.service === \"takeaway\" ? togoZone : roomZone"));
+    // The server sends the longest wait first; each zone counts 1, 2, 3 on its own.
+    assert!(script.contains("turn.textContent = String(++zone.turn)"));
+    assert!(style.contains(".zones { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));"));
+}
+
+#[tokio::test]
+async fn the_waiter_is_told_what_is_ready_until_it_is_delivered() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    let other = user(&app, &admin, &company, &branch, "other", "waiter").await;
+    activate(&app, &other, &branch).await;
+    let bill = add_bill(&app, &admin, &waiter, &company, &branch, "Soup", "Mesa 8").await;
+    let (_, catalog, _) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines"), Some(&waiter), Some(json!({"product_id": catalog[0]["id"], "quantity": 1, "note": "Hot"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let ready = |who: String| {
+        let app = app.clone();
+        async move {
+            let (status, body, _) = call(&app, "GET", "/api/v1/bills/ready", Some(&who), None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        }
+    };
+    assert_eq!(ready(waiter.clone()).await, json!([]), "sent is not ready");
+
+    let (_, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    let ids: Vec<String> = lines.as_array().unwrap().iter().map(|line| line["id"].as_str().unwrap().to_string()).collect();
+    assert_eq!(ids.len(), 2);
+    for id in &ids {
+        let (status, _, _) = call(&app, "POST", &format!("/api/v1/kitchen/lines/{id}/ready"), Some(&cook), None).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    // One entry per table, only for the waiter who serves it.
+    let told = ready(waiter.clone()).await;
+    assert_eq!(told.as_array().unwrap().len(), 1, "{told}");
+    assert_eq!(told[0]["bill_id"], bill);
+    assert_eq!(told[0]["table_label"], "Mesa 8");
+    assert_eq!(told[0]["lines"].as_array().unwrap().len(), 2);
+    assert_eq!(told[0]["lines"][0]["id"], ids[0]);
+    assert_eq!(told[0]["lines"][0]["name"], "Soup");
+    assert_eq!(ready(other.clone()).await, json!([]));
+
+    // Another waiter cannot take the notice away.
+    let delivered = format!("/api/v1/bills/{bill}/delivered");
+    let (status, _, _) = call(&app, "POST", &delivered, Some(&other), Some(json!({"line_ids": ids}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(ready(waiter.clone()).await, told);
+
+    // Only what the waiter saw leaves; the rest keeps waiting.
+    let (status, body, _) = call(&app, "POST", &delivered, Some(&waiter), Some(json!({"line_ids": [ids[0]]}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rest = ready(waiter.clone()).await;
+    assert_eq!(rest[0]["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(rest[0]["lines"][0]["id"], ids[1]);
+
+    // Delivering changes neither the bill nor what the kitchen finished.
+    let (_, after, _) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&waiter), None).await;
+    assert!(after["lines"].as_array().unwrap().iter().all(|line| line["ready"] == true), "{after}");
+
+    // A closed table has nothing left to collect.
+    let (status, body, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/close"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ready(waiter.clone()).await, json!([]));
+}
+
+#[tokio::test]
+async fn food_corrected_after_ready_is_no_longer_announced() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    let bill = add_bill(&app, &admin, &waiter, &company, &branch, "Soup", "Mesa 8").await;
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    let line = lines[0]["id"].as_str().unwrap();
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/kitchen/lines/{line}/ready"), Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines/{line}/note"), Some(&waiter), Some(json!({"note": "No salt"}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, told, _) = call(&app, "GET", "/api/v1/bills/ready", Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(told, json!([]));
+}
+
+#[tokio::test]
+async fn the_cook_finishes_a_whole_comanda_at_once() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    let bill = add_bill(&app, &admin, &waiter, &company, &branch, "Soup", "Mesa 8").await;
+    let (_, catalog, _) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    let add = |note: &'static str| {
+        let (app, waiter, bill, product) = (app.clone(), waiter.clone(), bill.clone(), catalog[0]["id"].clone());
+        async move {
+            let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines"), Some(&waiter), Some(json!({"product_id": product, "quantity": 1, "note": note}))).await;
+            assert_eq!(status, StatusCode::OK);
+            let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/send"), Some(&waiter), None).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+    };
+    add("Hot").await;
+    let (_, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    let seen: Vec<Value> = lines.as_array().unwrap().iter().map(|line| line["id"].clone()).collect();
+    assert_eq!(seen.len(), 2);
+    // This one arrives after the cook looked, so "Todo" must not finish it.
+    add("Late").await;
+
+    let (status, _, _) = call(&app, "POST", "/api/v1/kitchen/ready", Some(&waiter), Some(json!({"line_ids": seen}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "only the cook finishes food");
+    let (status, body, _) = call(&app, "POST", "/api/v1/kitchen/ready", Some(&cook), Some(json!({"line_ids": seen}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ready"], 2);
+    let (_, left, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    assert_eq!(left.as_array().unwrap().len(), 1);
+    assert_eq!(left[0]["note"], "Late");
+    let (_, told, _) = call(&app, "GET", "/api/v1/bills/ready", Some(&waiter), None).await;
+    assert_eq!(told[0]["lines"].as_array().unwrap().len(), 2, "{told}");
+    let (status, _, _) = call(&app, "POST", "/api/v1/kitchen/ready", Some(&cook), Some(json!({"line_ids": seen}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn the_whole_comanda_button_sits_apart_from_each_product() {
+    let script = include_str!("../static/kitchen.js");
+    let style = include_str!("../static/kitchen.css");
+    assert!(script.contains("all.textContent = \"Todo\""));
+    assert!(script.contains("if (watching || group.ids.length < 2) continue;"));
+    assert!(script.contains("group.node.append(all)"), "at the foot of the comanda, not in a product row");
+    assert!(style.contains(".comanda > .all-ready { width: 100%;"));
 }

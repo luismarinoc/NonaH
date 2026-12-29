@@ -1150,6 +1150,19 @@ fn the_movements_name_and_ask_for_the_chosen_day() {
 }
 
 #[test]
+fn the_waiter_screen_announces_ready_food_until_delivered() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("Listo para retirar"));
+    assert!(script.contains("api(\"GET\", \"/api/v1/bills/ready\")"));
+    assert!(script.contains("done.textContent = \"Entregado\""));
+    assert!(script.contains("line_ids: item.lines.map((line) => line.id)"));
+    // One sound per new notice, never on every refresh.
+    assert!(script.contains("if (fresh) chime();"));
+    // The admin watches tables without taking the notice from the waiter.
+    assert!(script.contains("if (adminMode) return;"));
+}
+
+#[test]
 fn the_rename_button_always_answers() {
     let script = include_str!("../static/app.js");
     // Never switched off: with the name untouched it takes the person to the field.
