@@ -90,6 +90,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/companies/{id}", get(get_company))
         .route("/api/v1/companies/{id}/branches", post(create_branch).get(list_branches))
         .route("/api/v1/branches/{id}/day", get(branch_day))
+        .route("/api/v1/branches/{id}/events", get(branch_events))
         .route("/api/v1/branches/{id}/products", get(branch_products))
         .route("/api/v1/products/{id}/disable", post(disable_product))
         .route("/api/v1/users", post(create_user).get(find_user))
@@ -1390,6 +1391,7 @@ async fn open_bill(
     if inserted.is_err() {
         return internal();
     }
+    bill_event(&state, actor.user_id, company_id, branch_id, "bill.open", id, String::new()).await;
     created(json!({ "id": id, "status": "open", "table_label": label }))
 }
 
@@ -1469,6 +1471,8 @@ async fn add_line(
     if inserted.is_err() {
         return internal();
     }
+    let detail = line_detail(body.quantity, &name, note);
+    bill_event(&state, actor.user_id, company_id, branch_id, "bill.line_add", bill_id, detail).await;
     bill_summary(&state, bill_id, None).await
 }
 
@@ -1506,8 +1510,8 @@ async fn remove_line(
     if !open {
         return not_found();
     }
-    let target = sqlx::query_as::<_, (Uuid, i32)>(
-        "SELECT id, quantity FROM bill_lines
+    let target = sqlx::query_as::<_, (Uuid, i32, String)>(
+        "SELECT id, quantity, name FROM bill_lines
          WHERE bill_id = $1 AND product_id = $2 AND note = $3 AND quantity > 0
          ORDER BY unit_amount DESC, id
          LIMIT 1",
@@ -1517,7 +1521,7 @@ async fn remove_line(
     .bind(body.note.as_deref().unwrap_or("").trim())
     .fetch_optional(&state.pool)
     .await;
-    let Ok(Some((line_id, quantity))) = target else {
+    let Ok(Some((line_id, quantity, name))) = target else {
         return bill_summary(&state, bill_id, None).await;
     };
     let changed = if quantity == 1 {
@@ -1534,6 +1538,8 @@ async fn remove_line(
     if changed.is_err() {
         return internal();
     }
+    let detail = line_detail(1, &name, body.note.as_deref().unwrap_or("").trim());
+    bill_event(&state, actor.user_id, company_id, branch_id, "bill.line_remove", bill_id, detail).await;
     bill_summary(&state, bill_id, None).await
 }
 
@@ -1621,8 +1627,17 @@ async fn close_bill(
     .bind(actor.user_id)
     .execute(&state.pool)
     .await;
-    if updated.is_err() {
+    let Ok(updated) = updated else {
         return internal();
+    };
+    if updated.rows_affected() == 1 {
+        let total = bill_total(&state, bill_id).await;
+        let reference = match operation_number.as_deref() {
+            Some(number) => format!("Op. {number}"),
+            None => "sin Nº de operación".to_string(),
+        };
+        let detail = format!("Total {} · {reference}", clp(total));
+        bill_event(&state, actor.user_id, company_id, branch_id, "bill.close", bill_id, detail).await;
     }
     bill_summary(&state, bill_id, operation_number).await
 }
@@ -1689,7 +1704,11 @@ async fn set_operation_number(
     .execute(&state.pool)
     .await;
     match updated {
-        Ok(result) if result.rows_affected() == 1 => bill_summary(&state, bill_id, Some(number)).await,
+        Ok(result) if result.rows_affected() == 1 => {
+            let detail = format!("Op. {number}");
+            bill_event(&state, actor.user_id, company_id, branch_id, "bill.operation", bill_id, detail).await;
+            bill_summary(&state, bill_id, Some(number)).await
+        }
         Ok(_) => error_response(StatusCode::CONFLICT, "OPERATION_NUMBER_SET", "This bill already has an operation number"),
         Err(_) => internal(),
     }
@@ -1760,11 +1779,136 @@ async fn reopen_bill(
     if recorded.is_err() || reopened.is_err() || tx.commit().await.is_err() {
         return internal();
     }
+    let detail = match operation_number.as_deref() {
+        Some(number) => format!("Tenía Op. {number}"),
+        None => "Sin Nº de operación".to_string(),
+    };
+    bill_event(&state, actor.user_id, company_id, branch_id, "bill.reopen", bill_id, detail).await;
     Json(json!({
         "id": bill_id,
         "status": "open",
         "previous_operation_number": operation_number
     }))
+    .into_response()
+}
+
+/// One line per table action for the admin log. A failed log write never
+/// blocks service at the table; the action itself already succeeded.
+async fn bill_event(
+    state: &AppState,
+    actor: Uuid,
+    company_id: Uuid,
+    branch_id: Uuid,
+    action: &str,
+    bill_id: Uuid,
+    detail: String,
+) {
+    let reason = if detail.is_empty() { None } else { Some(detail.as_str()) };
+    let _ = audit(
+        &state.pool,
+        Some(actor),
+        Some(company_id),
+        Some(branch_id),
+        action,
+        Some("bill"),
+        Some(bill_id),
+        "ok",
+        reason,
+        Uuid::new_v4(),
+    )
+    .await;
+}
+
+fn line_detail(quantity: i32, name: &str, note: &str) -> String {
+    if note.is_empty() {
+        format!("{quantity} × {name}")
+    } else {
+        format!("{quantity} × {name} ({note})")
+    }
+}
+
+fn clp(amount: i64) -> String {
+    let digits = amount.abs().to_string();
+    let mut grouped = String::new();
+    for (index, character) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            grouped.push('.');
+        }
+        grouped.push(character);
+    }
+    if amount < 0 {
+        format!("-${grouped}")
+    } else {
+        format!("${grouped}")
+    }
+}
+
+async fn bill_total(state: &AppState, bill_id: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT COALESCE(sum(quantity * unit_amount), 0)::bigint FROM bill_lines WHERE bill_id = $1")
+        .bind(bill_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or(0)
+}
+
+#[derive(Deserialize)]
+struct EventsQuery {
+    waiter: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct BranchEvent {
+    at: String,
+    waiter: String,
+    action: String,
+    table_label: Option<String>,
+    detail: Option<String>,
+}
+
+async fn branch_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(branch_id): Path<Uuid>,
+    Query(query): Query<EventsQuery>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    let waiter = query
+        .waiter
+        .as_deref()
+        .map(|value| value.trim().to_lowercase())
+        .filter(|value| !value.is_empty());
+    let rows = sqlx::query_as::<_, BranchEvent>(
+        "SELECT to_char(e.created_at AT TIME ZONE br.timezone, 'HH24:MI:SS') AS at,
+                u.username AS waiter, e.action, b.table_label, e.reason AS detail
+         FROM audit_events e
+         JOIN branches br ON br.id = e.branch_id
+         JOIN users u ON u.id = e.actor_user_id
+         LEFT JOIN bills b ON b.id = e.object_id
+         WHERE e.branch_id = $1 AND e.object_type = 'bill'
+           AND (e.created_at AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date
+           AND ($2::text IS NULL OR u.username = $2)
+         ORDER BY e.created_at DESC
+         LIMIT 500",
+    )
+    .bind(branch_id)
+    .bind(waiter)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    Json(json!(rows.iter().map(|row| json!({
+        "at": row.at,
+        "waiter": row.waiter,
+        "action": row.action,
+        "table_label": row.table_label,
+        "detail": row.detail
+    })).collect::<Vec<_>>()))
     .into_response()
 }
 
@@ -1779,19 +1923,28 @@ async fn cancel_bill(
     let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
         return revoked();
     };
-    let updated = sqlx::query(
-        "UPDATE bills SET status = 'cancelled'
-         WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4 AND status IN ('open', 'closed')",
+    let updated = sqlx::query_scalar::<_, String>(
+        "UPDATE bills b SET status = 'cancelled'
+         FROM (SELECT id, status FROM bills WHERE id = $1 FOR UPDATE) before
+         WHERE b.id = before.id AND b.company_id = $2 AND b.branch_id = $3 AND b.created_by = $4
+           AND b.status IN ('open', 'closed')
+         RETURNING before.status",
     )
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
     .bind(actor.user_id)
-    .execute(&state.pool)
+    .fetch_optional(&state.pool)
     .await;
     match updated {
-        Ok(result) if result.rows_affected() == 1 => Json(json!({ "status": "cancelled" })).into_response(),
-        Ok(_) => {
+        Ok(Some(before)) => {
+            let total = bill_total(&state, bill_id).await;
+            let was = if before == "closed" { "cerrada" } else { "abierta" };
+            let detail = format!("Estaba {was} · Total {}", clp(total));
+            bill_event(&state, actor.user_id, company_id, branch_id, "bill.cancel", bill_id, detail).await;
+            Json(json!({ "status": "cancelled" })).into_response()
+        }
+        Ok(None) => {
             let status = sqlx::query_scalar::<_, String>(
                 "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4",
             )

@@ -522,12 +522,67 @@ function setupScreen() {
     const sold = el("section", "now-group");
     sold.append(el("h2", "", "Productos vendidos hoy"));
     if ((report.lines || []).length === 0) sold.append(el("p", "empty", "Todavía no hay ventas cerradas"));
-    for (const line of report.lines || []) {
+    const ranked = [...(report.lines || [])].sort((left, right) => right.quantity - left.quantity || left.name.localeCompare(right.name));
+    for (const line of ranked) {
       const row = el("p", "row");
       row.append(el("span", "", line.quantity + " × " + line.name), el("span", "price", money(line.amount)));
       sold.append(row);
     }
     box.append(sold);
+
+    const moves = el("section", "now-group");
+    const movesHead = el("div", "now-head");
+    movesHead.append(el("h2", "", "Movimientos de hoy"), el("span", "kpi-hint", "lo más nuevo arriba"));
+    moves.append(movesHead);
+    box.append(moves);
+    let events = [];
+    try {
+      events = await api("GET", "/api/v1/branches/" + state.branchId + "/events");
+    } catch (error) {
+      moves.append(el("p", "error", error.message));
+      return;
+    }
+    const labels = {
+      "bill.open": "Abrió mesa",
+      "bill.line_add": "Agregó",
+      "bill.line_remove": "Sacó",
+      "bill.close": "Cerró",
+      "bill.cancel": "Anuló",
+      "bill.reopen": "Reabrió",
+      "bill.operation": "Agregó Nº",
+    };
+    const waiters = [...new Set(events.map((event) => event.waiter))].sort();
+    const filters = el("div", "categories");
+    const list = el("div", "moves");
+    let chosen = "";
+    const renderMoves = () => {
+      filters.replaceChildren();
+      for (const name of ["", ...waiters]) {
+        const chip = el("button", name === chosen ? "active" : "", name || "Todos");
+        chip.type = "button";
+        chip.onclick = () => {
+          chosen = name;
+          renderMoves();
+        };
+        filters.append(chip);
+      }
+      list.replaceChildren();
+      const shown = events.filter((event) => !chosen || event.waiter === chosen);
+      if (shown.length === 0) list.append(el("p", "empty", "Todavía no hay movimientos hoy."));
+      for (const event of shown) {
+        const row = el("p", "move " + event.action.replace("bill.", ""));
+        row.append(
+          el("span", "move-time", (event.at || "").slice(0, 5)),
+          el("strong", "move-who", event.waiter),
+          el("span", "move-what", labels[event.action] || event.action),
+          el("span", "move-table", event.table_label || "Sin mesa"),
+          el("span", "move-detail", event.detail || ""),
+        );
+        list.append(row);
+      }
+    };
+    moves.append(filters, list);
+    renderMoves();
   }
 }
 

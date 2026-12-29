@@ -1004,3 +1004,94 @@ async fn todays_closed_bills_show_their_number_time_and_whether_the_waiter_can_s
     assert_eq!(second["operation_number"], Value::Null);
     assert_eq!(second["can_reopen"], json!(false));
 }
+
+#[tokio::test]
+async fn the_admin_sees_every_waiter_action_on_tables_and_a_waiter_cannot() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let other = waiter(&app, &admin, &company, &branch, "otro").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+
+    let (_, bill) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 1"}))).await;
+    let id = bill["id"].as_str().unwrap().to_string();
+    let (added, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines"),
+        Some(&waiter),
+        Some(json!({"product_id": burger, "quantity": 2, "note": "Sin tomate"})),
+    )
+    .await;
+    assert_eq!(added, StatusCode::OK);
+    let (removed, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines/remove"),
+        Some(&waiter),
+        Some(json!({"product_id": burger, "note": "Sin tomate"})),
+    )
+    .await;
+    assert_eq!(removed, StatusCode::OK);
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
+    assert_eq!(closed, StatusCode::OK);
+    let (reopened, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/reopen"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(reopened, StatusCode::OK);
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(closed, StatusCode::OK);
+    let (numbered, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/operation"), Some(&waiter), Some(json!({"operation_number": "5512"}))).await;
+    assert_eq!(numbered, StatusCode::OK);
+    let second = open_with_line(&app, &waiter, &burger, "Mesa 2").await;
+    let (cancelled, _) = call(&app, "POST", &format!("/api/v1/bills/{second}/cancel"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(cancelled, StatusCode::OK);
+    let (_, third) = call(&app, "POST", "/api/v1/bills", Some(&other), Some(json!({"table_label": "Mesa 3"}))).await;
+    assert!(third["id"].is_string());
+
+    let events = format!("/api/v1/branches/{branch}/events");
+    let (denied, error) = call(&app, "GET", &events, Some(&waiter), None).await;
+    assert_eq!(denied, StatusCode::FORBIDDEN, "{error}");
+
+    let (status, mine) = call(&app, "GET", &format!("{events}?waiter=garzon"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{mine}");
+    let mut mine = mine.as_array().unwrap().clone();
+    mine.reverse();
+    let steps: Vec<(String, String, String)> = mine
+        .iter()
+        .map(|event| {
+            assert_eq!(event["waiter"], "garzon");
+            assert!(event["at"].is_string());
+            (
+                event["action"].as_str().unwrap().to_string(),
+                event["table_label"].as_str().unwrap_or("").to_string(),
+                event["detail"].as_str().unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("bill.open", "Mesa 1", ""),
+        ("bill.line_add", "Mesa 1", "2 × Hamburguesa (Sin tomate)"),
+        ("bill.line_remove", "Mesa 1", "1 × Hamburguesa (Sin tomate)"),
+        ("bill.close", "Mesa 1", "Total $3.500 · Op. 4821"),
+        ("bill.reopen", "Mesa 1", "Tenía Op. 4821"),
+        ("bill.close", "Mesa 1", "Total $3.500 · sin Nº de operación"),
+        ("bill.operation", "Mesa 1", "Op. 5512"),
+        ("bill.open", "Mesa 2", ""),
+        ("bill.line_add", "Mesa 2", "1 × Hamburguesa"),
+        ("bill.cancel", "Mesa 2", "Estaba abierta · Total $3.500"),
+    ];
+    let expected: Vec<(String, String, String)> = expected
+        .iter()
+        .map(|(a, t, d)| (a.to_string(), t.to_string(), d.to_string()))
+        .collect();
+    assert_eq!(steps, expected);
+
+    let (_, all) = call(&app, "GET", &events, Some(&admin), None).await;
+    let all = all.as_array().unwrap();
+    assert_eq!(all.len(), 11);
+    assert_eq!(all[0]["waiter"], "otro");
+    assert_eq!(all[0]["action"], "bill.open");
+    assert_eq!(all[0]["table_label"], "Mesa 3");
+}
