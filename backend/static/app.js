@@ -1065,15 +1065,32 @@ function setupScreen() {
       if (hint) tile.append(el("span", "kpi-hint", hint));
       return tile;
     };
+    // Always first for the admin: eaten here, to go, and all tables closed today.
+    const closedToday = bills.filter((bill) => bill.status === "closed");
+    const sum = (list) => list.reduce((total, bill) => total + (bill.total || 0), 0);
+    const tables = (count) => count + (count === 1 ? " mesa" : " mesas");
+    const here = closedToday.filter((bill) => bill.service !== "takeaway");
+    const toGo = closedToday.filter((bill) => bill.service === "takeaway");
+    const split = el("div", "service-split");
+    const part = (label, list, tone) => {
+      const figure = el("div", "split split-" + tone);
+      figure.append(el("span", "kpi-label", label), el("strong", "", money(sum(list))), el("span", "kpi-hint", tables(list.length)));
+      split.append(figure);
+    };
+    part("Comer en el local", here, "here");
+    part("Para llevar", toGo, "togo");
+    part("Total de mesas", closedToday, "all");
+    const openNow = bills.filter((bill) => bill.status === "open");
+    const openToGo = openNow.filter((bill) => bill.service === "takeaway").length;
     kpis.append(
-      kpi("Vendido hoy", money(report.total), (report.closed_count || 0) + " cuentas cerradas", "good"),
-      kpi("En mesa ahora", money(report.open_total || 0), (report.open_count || 0) + " mesas abiertas", "live"),
+      kpi("En mesa ahora", money(report.open_total || 0), tables(report.open_count || 0) + " · " + (openNow.length - openToGo) + " local · " + openToGo + " para llevar", "live"),
+      kpi("Ticket promedio", money(closedToday.length ? Math.round(sum(closedToday) / closedToday.length) : 0), "por cuenta cerrada"),
       kpi("Anuladas", String(report.cancelled_count || 0), "no suman al total", "muted"),
     );
     const refresh = el("button", "back", "Actualizar");
     refresh.type = "button";
     refresh.onclick = dayScreen;
-    box.append(kpis, refresh);
+    box.append(split, kpis, refresh);
     const groups = [
       ["open", "Mesas abiertas", "Todavía no se cierran"],
       ["closed", "Cerradas hoy", "Ya registradas como venta"],
