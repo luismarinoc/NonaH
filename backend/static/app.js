@@ -267,7 +267,7 @@ function setupScreen() {
     state.companyId = item.company.id;
     state.companyName = item.company.name;
     state.places = item.branches.map((branch) => ({ company: item.company, branch }));
-    screen(item.company.name, `<section class="summary" id="summary" aria-live="polite"><p class="empty">Cargando el resumen de hoy…</p></section><h2>Toda la empresa</h2><div class="stack" id="company-nav"></div><h2>Sucursales</h2><div class="stack" id="branches"></div>`, {
+    screen(item.company.name, `<section class="summary" id="summary" aria-live="polite"><p class="empty">Cargando el resumen de hoy…</p></section><div class="home-menu" id="company-nav"></div>`, {
       eyebrow: "Inicio",
       panelClass: "selling",
       back: state.companies.length > 1 ? companiesHome : async () => {
@@ -276,17 +276,12 @@ function setupScreen() {
       },
       backLabel: state.companies.length > 1 ? "Empresas" : "Salir",
     });
-    const list = document.querySelector("#branches");
-    const manage = document.createElement("button");
-    manage.type = "button";
-    manage.textContent = "Sucursal";
-    manage.onclick = () => branchesScreen(item);
-    list.append(manage);
-    // What every branch shares: one menu, its categories and the people.
+    // What belongs to the whole company; each branch opens from its tile above.
     for (const [label, open] of [
       ["Carta", () => menuScreen(item)],
       ["Categorías", () => categoriesScreen(item)],
       ["Usuarios y sucursales asignadas", () => usersScreen(item)],
+      ["Sucursal", () => branchesScreen(item)],
     ]) {
       const button = document.createElement("button");
       button.type = "button";

@@ -1078,8 +1078,11 @@ fn the_start_screen_opens_branches_from_their_cards_only() {
         &script[start..start + script[start..].find(to).unwrap()]
     };
     let home = part("function companyHome(", "function shiftDay(");
-    assert!(home.contains("manage.textContent = \"Sucursal\""));
-    assert!(home.contains("manage.onclick = () => branchesScreen(item)"));
+    assert!(home.contains("[\"Sucursal\", () => branchesScreen(item)]"));
+    // The four buttons stand together, two and two, with no headings.
+    assert!(!home.contains("<h2>"));
+    assert!(home.contains("<div class=\"home-menu\" id=\"company-nav\"></div>`"));
+    assert!(include_str!("../static/app.css").contains(".home-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));"));
     assert!(!home.contains("Nueva sucursal"));
     assert!(!home.contains("localHome("), "branches are not repeated under Sucursales");
 
