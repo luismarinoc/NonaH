@@ -45,6 +45,11 @@ async function api(method, path, body) {
       "Branch was not created": "Esa sucursal ya existe.",
       "Product was not created": "Ese producto ya existe.",
       "Username is not available": "Ese usuario ya existe.",
+      "Timezone is not valid": "Esa zona horaria no existe.",
+      "Code is required and must be 20 characters or fewer": "Escribí el código de la sucursal (hasta 20 letras).",
+      "Address must be 120 characters or fewer": "La dirección puede tener hasta 120 letras.",
+      "Phone must be 30 characters or fewer": "El teléfono puede tener hasta 30 caracteres.",
+      "Esa sucursal ya existe": "Ya hay otra sucursal con ese código.",
       "Only listed ingredients can be removed": "Solo se puede quitar un ingrediente de la lista.",
       "Each ingredient must be 40 characters or fewer, without |": "Cada ingrediente puede tener hasta 40 letras y sin el signo |.",
       "A product takes up to 30 ingredients": "Un producto puede tener hasta 30 ingredientes.",
@@ -118,7 +123,16 @@ function screen(title, body, options = {}) {
 
 function showError(error) {
   const node = document.querySelector(".error");
-  if (node) node.textContent = error.message;
+  if (!node) return;
+  node.classList.remove("ok");
+  node.textContent = error.message;
+}
+
+function showOk(message) {
+  const node = document.querySelector(".error");
+  if (!node) return;
+  node.classList.add("ok");
+  node.textContent = message;
 }
 
 async function start() {
@@ -497,6 +511,7 @@ function setupScreen() {
       ["Carta", () => menuScreen()],
       ["Personal", () => staffScreen()],
       ["Ahora en el local", () => dayScreen()],
+      ["Datos de la sucursal", () => branchDataScreen()],
     ]) {
       const button = document.createElement("button");
       button.textContent = item[0];
@@ -737,8 +752,8 @@ function setupScreen() {
           <h2>Nuevo usuario</h2>
           <label>Usuario<input name="username" required></label>
           <label>Contraseña temporal<input name="password" type="password" minlength="12" required placeholder="Mínimo 12 caracteres"></label>
-          <label>Sucursal<select name="branch_id" id="person-branch" required></select></label>
-          <label>Rol<select name="role" id="person-role"></select></label>
+          <label>Cargo<select name="role" id="person-role"></select></label>
+          <label>Primera sucursal<select name="branch_id" id="person-branch" required></select></label>
           <div class="sheet-actions"><button class="primary" type="submit">Crear usuario</button></div>
           <p class="hint">Al entrar por primera vez le va a pedir cambiar la contraseña.</p>
         </form>
@@ -808,11 +823,39 @@ function setupScreen() {
       head.append(el("strong", "", person.username));
       if (person.membership === "company_admin") head.append(el("span", "service-tag", "Administrador"));
       tile.append(head);
+      const current = person.role && person.role !== "mixed" ? person.role : "";
+      const roleRow = el("label", "person-role");
+      roleRow.append(el("span", "kpi-label", "Cargo"));
+      const roleSelect = el("select");
+      roleSelect.setAttribute("aria-label", "Cargo de " + person.username);
+      if (!current) {
+        const unknown = el("option", "", person.role === "mixed" ? "Distinto según sucursal" : "Sin cargo todavía");
+        unknown.value = "";
+        unknown.disabled = true;
+        unknown.selected = true;
+        roleSelect.append(unknown);
+      }
+      roleOptions(roleSelect);
+      if (current) roleSelect.value = current;
+      const roleNote = el("small", "hint", "");
+      roleSelect.onchange = async () => {
+        if (!roleSelect.value) return;
+        try {
+          await api("POST", "/api/v1/companies/" + item.company.id + "/users/" + person.id + "/role", { role: roleSelect.value });
+          await loadPeople(item, roleOptions);
+          showOk(person.username + " ahora es " + (ROLE_LABELS[roleSelect.value] || roleSelect.value) + ". Tiene que volver a entrar.");
+        } catch (error) {
+          showError(error);
+        }
+      };
+      roleRow.append(roleSelect, roleNote);
+      tile.append(roleRow);
+      tile.append(el("span", "kpi-label person-subtitle", "Sucursales"));
       const chips = el("div", "person-branches");
       if ((person.assignments || []).length === 0) chips.append(el("span", "empty", "Sin sucursal asignada: no puede vender."));
       for (const assignment of person.assignments || []) {
         const chip = el("span", "assignment");
-        chip.append(el("span", "", assignment.branch_name + " · " + (ROLE_LABELS[assignment.role] || assignment.role)));
+        chip.append(el("span", "", assignment.branch_name));
         const drop = el("button", "drop", "×");
         drop.type = "button";
         drop.setAttribute("aria-label", "Quitar " + assignment.branch_name + " a " + person.username);
@@ -846,16 +889,13 @@ function setupScreen() {
           choice.value = option.id;
           branch.append(choice);
         }
-        const role = el("select");
-        role.setAttribute("aria-label", "Rol en esa sucursal");
-        roleOptions(role);
         const add = el("button", "", "Asignar sucursal");
         add.type = "submit";
-        assign.append(branch, role, add);
+        assign.append(branch, add);
         assign.onsubmit = async (event) => {
           event.preventDefault();
           try {
-            await api("POST", "/api/v1/assignments", { user_id: person.id, branch_id: branch.value, role: role.value });
+            await api("POST", "/api/v1/assignments", { user_id: person.id, branch_id: branch.value, role: current || roleSelect.value || "waiter" });
             await loadPeople(item, roleOptions);
           } catch (error) {
             showError(error);
@@ -865,6 +905,76 @@ function setupScreen() {
       }
       box.append(tile);
     }
+  }
+
+  const TIMEZONES = [
+    ["America/Santiago", "Chile continental"],
+    ["America/Punta_Arenas", "Magallanes"],
+    ["Pacific/Easter", "Isla de Pascua"],
+  ];
+
+  async function branchDataScreen() {
+    const back = () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName });
+    screen("Datos de la sucursal", `
+      <form id="branch-data" class="sheet branch-sheet" autocomplete="off">
+        <label>Nombre<input name="name" maxlength="80" required></label>
+        <label>Código<input name="code" maxlength="20" required></label>
+        <label>Dirección<input name="address" maxlength="120" placeholder="Ej. Av. Recoleta 123"></label>
+        <label>Teléfono<input name="phone" maxlength="30" inputmode="tel" placeholder="Ej. +56 9 1234 5678"></label>
+        <label>Zona horaria<select name="timezone" id="branch-timezone"></select></label>
+        <p class="hint">La zona horaria decide qué cuenta como “hoy” en las ventas de esta sucursal.</p>
+        <div class="sheet-actions"><button type="button" id="branch-cancel">Volver</button><button class="primary" type="submit">Guardar cambios</button></div>
+        <p class="error"></p>
+      </form>`, { back, backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName + " · " + state.branchName });
+    document.querySelector("#branch-cancel").onclick = back;
+    const form = document.querySelector("#branch-data");
+    let branches;
+    try {
+      branches = await api("GET", "/api/v1/companies/" + state.companyId + "/branches");
+    } catch (error) {
+      showError(error);
+      return;
+    }
+    const current = branches.find((branch) => branch.id === state.branchId);
+    if (!current) {
+      showError({ message: "No se encontró la sucursal." });
+      return;
+    }
+    const zone = document.querySelector("#branch-timezone");
+    const zones = TIMEZONES.some(([value]) => value === current.timezone) ? TIMEZONES : [[current.timezone, current.timezone], ...TIMEZONES];
+    for (const [value, label] of zones) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label + " (" + value + ")";
+      zone.append(option);
+    }
+    form.elements.name.value = current.name || "";
+    form.elements.code.value = current.code || "";
+    form.elements.address.value = current.address || "";
+    form.elements.phone.value = current.phone || "";
+    zone.value = current.timezone;
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const data = new FormData(form);
+      try {
+        const saved = await api("POST", "/api/v1/branches/" + state.branchId, {
+          name: String(data.get("name") || ""),
+          code: String(data.get("code") || ""),
+          address: String(data.get("address") || ""),
+          phone: String(data.get("phone") || ""),
+          timezone: String(data.get("timezone") || ""),
+        });
+        state.branchName = saved.name;
+        for (const entry of state.companies || []) {
+          for (const branch of entry.branches) {
+            if (branch.id === saved.id) Object.assign(branch, saved);
+          }
+        }
+        showOk("Datos guardados.");
+      } catch (error) {
+        showError(error);
+      }
+    };
   }
 
   async function staffScreen() {

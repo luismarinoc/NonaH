@@ -91,6 +91,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/companies/{id}/branches", post(create_branch).get(list_branches))
         .route("/api/v1/companies/{id}/summary", get(company_summary))
         .route("/api/v1/companies/{id}/users", get(company_users))
+        .route("/api/v1/companies/{id}/users/{user_id}/role", post(set_user_role))
         .route("/api/v1/branches/{id}/day", get(branch_day))
         .route("/api/v1/branches/{id}/events", get(branch_events))
         .route("/api/v1/branches/{id}/products", get(branch_products))
@@ -102,6 +103,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/memberships", post(create_membership))
         .route("/api/v1/memberships/revoke", post(revoke_membership))
         .route("/api/v1/branches/{id}/disable", post(disable_branch))
+        .route("/api/v1/branches/{id}", post(update_branch))
         .route("/api/v1/assignments", post(create_assignment).get(find_assignment))
         .route("/api/v1/assignments/{id}/revoke", post(revoke_assignment))
         .route("/api/v1/me/active-branch", post(activate_branch))
@@ -374,8 +376,8 @@ async fn list_branches(
     if !actor.is_platform_admin {
         return forbidden();
     }
-    let rows = sqlx::query_as::<_, (Uuid, String)>(
-        "SELECT id, name FROM branches WHERE company_id = $1 AND status = 'active' ORDER BY name",
+    let rows = sqlx::query_as::<_, (Uuid, String, String, String, String, String)>(
+        "SELECT id, name, code, timezone, address, phone FROM branches WHERE company_id = $1 AND status = 'active' ORDER BY name",
     )
     .bind(company_id)
     .fetch_all(&state.pool)
@@ -383,7 +385,14 @@ async fn list_branches(
     let Ok(rows) = rows else {
         return internal();
     };
-    Json(json!(rows.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>()))
+    Json(json!(rows.iter().map(|(id, name, code, timezone, address, phone)| json!({
+        "id": id,
+        "name": name,
+        "code": code,
+        "timezone": timezone,
+        "address": address,
+        "phone": phone
+    })).collect::<Vec<_>>()))
         .into_response()
 }
 
@@ -743,6 +752,94 @@ struct BranchBody {
     timezone: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct BranchEditBody {
+    name: String,
+    code: String,
+    timezone: Option<String>,
+    address: Option<String>,
+    phone: Option<String>,
+}
+
+/// Edits a branch's name, code, contact data, and timezone. The code stays
+/// unique inside the company; the timezone must be one PostgreSQL knows,
+/// because it decides what "today" means for that branch.
+async fn update_branch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(branch_id): Path<Uuid>,
+    Json(body): Json<BranchEditBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let company = sqlx::query_scalar::<_, Uuid>("SELECT company_id FROM branches WHERE id = $1 AND status = 'active'")
+        .bind(branch_id)
+        .fetch_optional(&state.pool)
+        .await;
+    let Ok(Some(company_id)) = company else {
+        if actor.is_platform_admin {
+            return not_found();
+        }
+        return forbidden();
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await {
+        return forbidden();
+    }
+    let invalid = |message: &str| error_response(StatusCode::BAD_REQUEST, "INVALID_BRANCH", message);
+    let name = body.name.trim();
+    let code = body.code.trim();
+    let address = body.address.as_deref().unwrap_or("").trim();
+    let phone = body.phone.as_deref().unwrap_or("").trim();
+    if name.is_empty() || name.chars().count() > 80 {
+        return invalid("Name is required and must be 80 characters or fewer");
+    }
+    if code.is_empty() || code.chars().count() > 20 {
+        return invalid("Code is required and must be 20 characters or fewer");
+    }
+    if address.chars().count() > 120 {
+        return invalid("Address must be 120 characters or fewer");
+    }
+    if phone.chars().count() > 30 {
+        return invalid("Phone must be 30 characters or fewer");
+    }
+    let timezone = body.timezone.as_deref().map(str::trim).filter(|value| !value.is_empty()).unwrap_or("America/Santiago");
+    let known = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_timezone_names WHERE name = $1)")
+        .bind(timezone)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or(false);
+    if !known {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_TIMEZONE", "Timezone is not valid");
+    }
+    let updated = sqlx::query(
+        "UPDATE branches SET name = $2, code = $3, timezone = $4, address = $5, phone = $6 WHERE id = $1",
+    )
+    .bind(branch_id)
+    .bind(name)
+    .bind(code)
+    .bind(timezone)
+    .bind(address)
+    .bind(phone)
+    .execute(&state.pool)
+    .await;
+    match updated {
+        Ok(_) => Json(json!({
+            "id": branch_id,
+            "name": name,
+            "code": code,
+            "timezone": timezone,
+            "address": address,
+            "phone": phone
+        }))
+        .into_response(),
+        Err(error) if is_unique_violation(&error) => {
+            error_response(StatusCode::CONFLICT, "CONFLICT", "Esa sucursal ya existe")
+        }
+        Err(_) => internal(),
+    }
+}
+
 async fn create_branch(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -914,10 +1011,19 @@ async fn company_users(
     let (Ok(users), Ok(assignments)) = (users, assignments) else {
         return internal();
     };
+    let role_of = |id: &Uuid| {
+        let mut roles = assignments.iter().filter(|(_, user_id, _, _, _)| user_id == id).map(|(_, _, _, _, role)| role.as_str());
+        match roles.next() {
+            None => Value::Null,
+            Some(first) if roles.all(|other| other == first) => json!(first),
+            Some(_) => json!("mixed"),
+        }
+    };
     Json(json!(users.iter().map(|(id, username, membership)| json!({
         "id": id,
         "username": username,
         "membership": membership,
+        "role": role_of(id),
         "assignments": assignments
             .iter()
             .filter(|(_, user_id, _, _, _)| user_id == id)
@@ -930,6 +1036,70 @@ async fn company_users(
             .collect::<Vec<_>>()
     })).collect::<Vec<_>>()))
     .into_response()
+}
+
+#[derive(Deserialize)]
+struct RoleBody {
+    role: String,
+}
+
+const STAFF_ROLES: [&str; 6] = ["company_admin", "supervisor", "cashier", "waiter", "kitchen", "auditor"];
+
+/// A person has one role (cargo) for every branch assigned to them. Changing
+/// it ends their sessions so the next login carries the new permission.
+async fn set_user_role(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((company_id, user_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<RoleBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await {
+        return forbidden();
+    }
+    if !STAFF_ROLES.contains(&body.role.as_str()) {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_ROLE", "Role is not valid");
+    }
+    let member = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM company_memberships WHERE user_id = $1 AND company_id = $2 AND status = 'active')",
+    )
+    .bind(user_id)
+    .bind(company_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false);
+    if !member {
+        return not_found();
+    }
+    let Ok(mut tx) = state.pool.begin().await else {
+        return internal();
+    };
+    let updated = sqlx::query(
+        "UPDATE user_branches SET role = $3 WHERE user_id = $1 AND company_id = $2 AND status = 'active' AND role <> $3",
+    )
+    .bind(user_id)
+    .bind(company_id)
+    .bind(&body.role)
+    .execute(&mut *tx)
+    .await;
+    let Ok(updated) = updated else {
+        return internal();
+    };
+    if updated.rows_affected() > 0 {
+        let revoked = sqlx::query("UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await;
+        if revoked.is_err() {
+            return internal();
+        }
+    }
+    if tx.commit().await.is_err() {
+        return internal();
+    }
+    Json(json!({ "user_id": user_id, "role": body.role, "changed": updated.rows_affected() })).into_response()
 }
 
 async fn find_user(

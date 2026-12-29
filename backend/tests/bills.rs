@@ -1890,3 +1890,102 @@ async fn the_admin_lists_company_users_with_their_branches_and_reassigns_them() 
     let (old_session, _) = call(&app, "POST", "/api/v1/bills", Some(&ana), Some(json!({"table_label": "Mesa 9"}))).await;
     assert_eq!(old_session, StatusCode::UNAUTHORIZED, "reassignment revived an old session");
 }
+
+#[tokio::test]
+async fn the_admin_sets_a_user_role_once_for_all_assigned_branches() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let other_company = company(&app, &admin, "E02").await;
+    let company = company(&app, &admin, "E01").await;
+    let south = branch(&app, &admin, &company, "S02").await;
+    let foreign = branch(&app, &admin, &other_company, "S09").await;
+    let north = branch(&app, &admin, &company, "S01").await;
+    let stranger = waiter(&app, &admin, &other_company, &foreign, "ajeno").await;
+    let ana = waiter(&app, &admin, &company, &north, "ana").await;
+    let users = format!("/api/v1/companies/{company}/users");
+    let (_, list) = call(&app, "GET", &users, Some(&admin), None).await;
+    let ana_id = list[0]["id"].as_str().unwrap().to_string();
+    let (assigned, _) = call(&app, "POST", "/api/v1/assignments", Some(&admin), Some(json!({"user_id": ana_id, "branch_id": south, "role": "waiter"}))).await;
+    assert_eq!(assigned, StatusCode::CREATED);
+    let role = format!("/api/v1/companies/{company}/users/{ana_id}/role");
+
+    let (denied, _) = call(&app, "POST", &role, Some(&ana), Some(json!({"role": "kitchen"}))).await;
+    assert_eq!(denied, StatusCode::FORBIDDEN);
+    let (bad, error) = call(&app, "POST", &role, Some(&admin), Some(json!({"role": "dueño"}))).await;
+    assert_eq!(bad, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(code(&error), Some("INVALID_ROLE"));
+    let (_, list) = call(&app, "GET", &users, Some(&admin), None).await;
+    assert!(list[0]["assignments"].as_array().unwrap().iter().all(|row| row["role"] == "waiter"));
+    assert_eq!(list[0]["role"], "waiter");
+
+    let (changed, body) = call(&app, "POST", &role, Some(&admin), Some(json!({"role": "kitchen"}))).await;
+    assert_eq!(changed, StatusCode::OK, "{body}");
+    let (_, list) = call(&app, "GET", &users, Some(&admin), None).await;
+    let rows = list[0]["assignments"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["role"] == "kitchen"), "{list}");
+    assert_eq!(list[0]["role"], "kitchen");
+    let (old_session, _) = call(&app, "POST", "/api/v1/bills", Some(&ana), Some(json!({"table_label": "Mesa 1"}))).await;
+    assert_eq!(old_session, StatusCode::UNAUTHORIZED);
+
+    let (_, foreign_list) = call(&app, "GET", &format!("/api/v1/companies/{other_company}/users"), Some(&admin), None).await;
+    let stranger_id = foreign_list[0]["id"].as_str().unwrap().to_string();
+    let (missing, _) = call(&app, "POST", &format!("/api/v1/companies/{company}/users/{stranger_id}/role"), Some(&admin), Some(json!({"role": "kitchen"}))).await;
+    assert_eq!(missing, StatusCode::NOT_FOUND);
+    let (_, foreign_list) = call(&app, "GET", &format!("/api/v1/companies/{other_company}/users"), Some(&admin), None).await;
+    assert_eq!(foreign_list[0]["role"], "waiter");
+    let (still_works, _) = call(&app, "POST", "/api/v1/bills", Some(&stranger), Some(json!({"table_label": "Mesa 1"}))).await;
+    assert_eq!(still_works, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn the_admin_edits_branch_data_and_a_bad_edit_changes_nothing() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let other = branch(&app, &admin, &company, "S02").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let edit = format!("/api/v1/branches/{branch}");
+    let good = json!({
+        "name": "Huechuraba Centro",
+        "code": "HUE",
+        "address": "Av. Recoleta 123",
+        "phone": "+56 9 1234 5678",
+        "timezone": "America/Santiago"
+    });
+
+    let (denied, _) = call(&app, "POST", &edit, Some(&waiter), Some(good.clone())).await;
+    assert_eq!(denied, StatusCode::FORBIDDEN);
+    let (status, body) = call(&app, "POST", &edit, Some(&admin), Some(good)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Huechuraba Centro");
+
+    let (_, list) = call(&app, "GET", &format!("/api/v1/companies/{company}/branches"), Some(&admin), None).await;
+    let row = list.as_array().unwrap().iter().find(|row| row["id"] == branch.as_str()).unwrap().clone();
+    assert_eq!(row["name"], "Huechuraba Centro");
+    assert_eq!(row["code"], "HUE");
+    assert_eq!(row["address"], "Av. Recoleta 123");
+    assert_eq!(row["phone"], "+56 9 1234 5678");
+    assert_eq!(row["timezone"], "America/Santiago");
+
+    let bad = [
+        (json!({"name": "", "code": "HUE", "timezone": "America/Santiago"}), StatusCode::BAD_REQUEST, "INVALID_BRANCH"),
+        (json!({"name": "X", "code": "HUE", "timezone": "Marte/Base"}), StatusCode::BAD_REQUEST, "INVALID_TIMEZONE"),
+        (json!({"name": "X", "code": "S02", "timezone": "America/Santiago"}), StatusCode::CONFLICT, "CONFLICT"),
+        (json!({"name": "X", "code": "HUE", "timezone": "America/Santiago", "phone": "9".repeat(31)}), StatusCode::BAD_REQUEST, "INVALID_BRANCH"),
+    ];
+    for (body, status, expected) in bad {
+        let (got, error) = call(&app, "POST", &edit, Some(&admin), Some(body)).await;
+        assert_eq!(got, status, "{error}");
+        assert_eq!(code(&error), Some(expected));
+    }
+    let (_, list) = call(&app, "GET", &format!("/api/v1/companies/{company}/branches"), Some(&admin), None).await;
+    let row = list.as_array().unwrap().iter().find(|row| row["id"] == branch.as_str()).unwrap().clone();
+    assert_eq!(row["name"], "Huechuraba Centro");
+    assert_eq!(row["code"], "HUE");
+    let untouched = list.as_array().unwrap().iter().find(|row| row["id"] == other.as_str()).unwrap().clone();
+    assert_eq!(untouched["code"], "S02");
+}
