@@ -2466,9 +2466,8 @@ struct NoteBody {
     note: Option<String>,
 }
 
-/// Corrects what was removed from a line after it was added. If the corrected
-/// line matches another one in the same round, both become a single line. The
-/// kitchen sees it again because the instruction changed.
+/// Corrects a line's instruction. Sent lines return to the draft round and
+/// notify the kitchen of the withdrawn units; only draft lines can merge.
 async fn set_line_note(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2488,8 +2487,8 @@ async fn set_line_note(
     let Ok(mut tx) = state.pool.begin().await else {
         return internal();
     };
-    let status = sqlx::query_scalar::<_, String>(
-        "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4 FOR UPDATE",
+    let status = sqlx::query_as::<_, (String, i32)>(
+        "SELECT status, draft_round FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4 FOR UPDATE",
     )
     .bind(bill_id)
     .bind(company_id)
@@ -2497,7 +2496,7 @@ async fn set_line_note(
     .bind(owner)
     .fetch_optional(&mut *tx)
     .await;
-    let Ok(Some(status)) = status else {
+    let Ok(Some((status, draft_round))) = status else {
         return not_found();
     };
     if status != "open" {
@@ -2517,9 +2516,10 @@ async fn set_line_note(
         drop(tx);
         return bill_summary(&state, bill_id, None).await;
     }
+    let target_round = if sent { draft_round } else { round };
     let twin = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM bill_lines
-         WHERE bill_id = $1 AND product_id = $2 AND unit_amount = $3 AND note = $4 AND id <> $5 AND round = $6
+         WHERE bill_id = $1 AND product_id = $2 AND unit_amount = $3 AND note = $4 AND id <> $5 AND round = $6 AND sent_at IS NULL
          FOR UPDATE",
     )
     .bind(bill_id)
@@ -2527,7 +2527,7 @@ async fn set_line_note(
     .bind(unit_amount)
     .bind(&note)
     .bind(line_id)
-    .bind(round)
+    .bind(target_round)
     .fetch_optional(&mut *tx)
     .await;
     let Ok(twin) = twin else {
@@ -2545,16 +2545,16 @@ async fn set_line_note(
                 .execute(&mut *tx)
                 .await;
             merged.is_ok() && removed.is_ok()
-                && (!sent || record_kitchen_void(&mut tx, company_id, branch_id, bill_id, round, &name, quantity, &before).await.is_ok())
         }
-        None => sqlx::query("UPDATE bill_lines SET note = $2, ready = false WHERE id = $1")
+        None => sqlx::query("UPDATE bill_lines SET note = $2, ready = false, round = $3, sent_at = NULL WHERE id = $1")
             .bind(line_id)
             .bind(&note)
+            .bind(target_round)
             .execute(&mut *tx)
             .await
             .is_ok(),
     };
-    if !changed || tx.commit().await.is_err() {
+    if !changed || (sent && record_kitchen_void(&mut tx, company_id, branch_id, bill_id, round, &name, quantity, &before).await.is_err()) || tx.commit().await.is_err() {
         return internal();
     }
     let describe = |value: &str| if value.is_empty() { "sin cambios".to_string() } else { value.to_string() };
@@ -2741,7 +2741,8 @@ async fn close_bill(
     let updated = sqlx::query(
         "UPDATE bills
          SET status = 'closed', closed_at = now(), operation_number = $4
-         WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $5 AND status = 'open'",
+         WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $5 AND status = 'open'
+           AND NOT EXISTS (SELECT 1 FROM bill_lines WHERE bill_id = bills.id AND sent_at IS NULL)",
     )
     .bind(bill_id)
     .bind(company_id)
@@ -2755,6 +2756,9 @@ async fn close_bill(
         Err(error) if is_unique_violation(&error) => return operation_number_conflict(),
         Err(_) => return internal(),
     };
+    if updated.rows_affected() == 0 {
+        return error_response(StatusCode::CONFLICT, "UNSENT_LINES", "Send or remove the products that never reached the kitchen");
+    }
     if updated.rows_affected() == 1 {
         let total = bill_total(&state, bill_id).await;
         let reference = match operation_number.as_deref() {
@@ -3139,6 +3143,9 @@ async fn cancel_bill(
     let Some((company_id, branch_id, owner)) = bill_actor(&state, &actor, bill_id).await else {
         return if actor.is_platform_admin { not_found() } else { revoked() };
     };
+    let Ok(mut tx) = state.pool.begin().await else {
+        return internal();
+    };
     let updated = sqlx::query_scalar::<_, String>(
         "UPDATE bills b SET status = 'cancelled'
          FROM (SELECT id, status FROM bills WHERE id = $1 FOR UPDATE) before
@@ -3150,10 +3157,28 @@ async fn cancel_bill(
     .bind(company_id)
     .bind(branch_id)
     .bind(owner)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await;
     match updated {
         Ok(Some(before)) => {
+            let lines = sqlx::query_as::<_, (i32, String, String, i32)>(
+                "SELECT round, name, note, quantity FROM bill_lines
+                 WHERE bill_id = $1 AND sent_at IS NOT NULL AND ready = false",
+            )
+            .bind(bill_id)
+            .fetch_all(&mut *tx)
+            .await;
+            let Ok(lines) = lines else {
+                return internal();
+            };
+            for (round, name, note, quantity) in lines {
+                if record_kitchen_void(&mut tx, company_id, branch_id, bill_id, round, &name, quantity, &note).await.is_err() {
+                    return internal();
+                }
+            }
+            if tx.commit().await.is_err() {
+                return internal();
+            }
             let total = bill_total(&state, bill_id).await;
             let was = if before == "closed" { "cerrada" } else { "abierta" };
             let detail = format!("Estaba {was} · Total {}", clp(total));
@@ -3161,6 +3186,7 @@ async fn cancel_bill(
             Json(json!({ "status": "cancelled" })).into_response()
         }
         Ok(None) => {
+            drop(tx);
             let status = sqlx::query_scalar::<_, String>(
                 "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4",
             )
@@ -3765,7 +3791,7 @@ async fn mark_line_ready(
     }
     let updated = sqlx::query(
         "UPDATE bill_lines SET ready = true
-         WHERE id = $1 AND ready = false AND bill_id IN (
+         WHERE id = $1 AND ready = false AND sent_at IS NOT NULL AND bill_id IN (
             SELECT id FROM bills
             WHERE company_id = $2 AND branch_id = $3 AND status = 'open'
          )",

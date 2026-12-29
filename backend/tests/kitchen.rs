@@ -386,7 +386,8 @@ async fn lowering_and_merging_sent_lines_records_only_the_disappearing_units() {
     assert_eq!(notices[2]["note"], "Less salt");
     let (_, stored, _) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&waiter), None).await;
     assert_eq!(stored["total"], 5000);
-    assert_eq!(stored["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(stored["lines"].as_array().unwrap().len(), 2);
+    assert!(stored["lines"].as_array().unwrap().iter().any(|line| line["round"] == 2 && line["sent_at"].is_null()));
     let (status, day, _) = call(&app, "GET", "/api/v1/reports/day", Some(&waiter), None).await;
     assert_eq!(status, StatusCode::OK, "{day}");
     assert_eq!(day, json!({"total": 0, "bill_count": 0, "lines": []}));
@@ -452,6 +453,124 @@ async fn cook_sees_a_sent_cancellation_until_dismissing_it() {
     let (status, after, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(after, json!([]));
+}
+
+#[tokio::test]
+async fn correcting_a_sent_note_does_not_requeue_cooked_units() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (_, _, cookie) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username": "admin", "password": "temporary-pass-12"}))).await;
+    let admin = cookie.unwrap();
+    let (status, changed, _) = call(&app, "POST", "/api/v1/auth/change-password", Some(&admin), Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"}))).await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let waiter = user(&app, &admin, &company, &branch, "server", "waiter").await;
+    let cook = user(&app, &admin, &company, &branch, "cook", "kitchen").await;
+    activate(&app, &waiter, &branch).await;
+    activate(&app, &cook, &branch).await;
+    let bill = add_bill(&app, &admin, &waiter, &company, &branch, "Soup", "Mesa 8").await;
+    let (_, catalog, _) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    let (_, reduced, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines/remove"), Some(&waiter), Some(json!({"product_id": catalog[0]["id"]}))).await;
+    assert_eq!(reduced["lines"][0]["quantity"], 1);
+    let (_, added, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines"), Some(&waiter), Some(json!({"product_id": catalog[0]["id"], "quantity": 1, "note": "No salt"}))).await;
+    let noted = added["lines"].as_array().unwrap().iter().find(|line| line["note"] == "No salt").unwrap()["id"].as_str().unwrap().to_string();
+    let (status, sent, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let (_, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    let plain = lines.as_array().unwrap().iter().find(|line| line["note"] == "").unwrap()["id"].as_str().unwrap();
+    let (status, ready, _) = call(&app, "POST", &format!("/api/v1/kitchen/lines/{plain}/ready"), Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{ready}");
+    let (status, corrected, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines/{noted}/note"), Some(&waiter), Some(json!({"note": ""}))).await;
+    assert_eq!(status, StatusCode::OK, "{corrected}");
+    assert_eq!(corrected["lines"].as_array().unwrap().len(), 2);
+    let draft = corrected["lines"].as_array().unwrap().iter().find(|line| line["id"] == noted).unwrap();
+    assert_eq!(draft["round"], 2);
+    assert_eq!(draft["sent_at"], Value::Null);
+    assert_eq!(draft["quantity"], 1);
+    let (_, pending, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    assert_eq!(pending.as_array().unwrap().iter().map(|line| line["quantity"].as_i64().unwrap()).sum::<i64>(), 0);
+    let (_, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(notices.as_array().unwrap().len(), 1);
+    assert_eq!(notices[0]["round"], 1);
+    assert_eq!(notices[0]["quantity"], 1);
+    assert_eq!(notices[0]["note"], "No salt");
+    let (status, sent, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let (_, pending, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    assert_eq!(pending.as_array().unwrap().iter().map(|line| line["quantity"].as_i64().unwrap()).sum::<i64>(), 1);
+    assert_eq!(pending[0]["round"], 2);
+}
+
+#[tokio::test]
+async fn cancelling_only_notifies_the_kitchen_of_unready_sent_lines() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (_, _, cookie) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username": "admin", "password": "temporary-pass-12"}))).await;
+    let admin = cookie.unwrap();
+    let (status, changed, _) = call(&app, "POST", "/api/v1/auth/change-password", Some(&admin), Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"}))).await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let waiter = user(&app, &admin, &company, &branch, "server", "waiter").await;
+    let cook = user(&app, &admin, &company, &branch, "cook", "kitchen").await;
+    activate(&app, &waiter, &branch).await;
+    activate(&app, &cook, &branch).await;
+    let bill = add_bill(&app, &admin, &waiter, &company, &branch, "Soup", "Mesa 8").await;
+    let (status, sent, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let (_, catalog, _) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines"), Some(&waiter), Some(json!({"product_id": catalog[0]["id"], "quantity": 1, "note": "Draft"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, cancelled, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/cancel"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{cancelled}");
+    let (_, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(notices.as_array().unwrap().len(), 1);
+    assert_eq!(notices[0]["bill_id"], bill);
+    assert_eq!(notices[0]["name"], "Soup");
+    assert_eq!(notices[0]["round"], 1);
+    assert_eq!(notices[0]["quantity"], 2);
+    assert_eq!(notices[0]["note"], "");
+    let ready_bill = add_bill(&app, &admin, &waiter, &company, &branch, "Bread", "Mesa 9").await;
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{ready_bill}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    let line = lines.as_array().unwrap().iter().find(|line| line["bill_id"] == ready_bill).unwrap()["id"].as_str().unwrap();
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/kitchen/lines/{line}/ready"), Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{ready_bill}/cancel"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, after, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(after.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn cook_cannot_mark_a_draft_ready_before_it_is_sent() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (_, _, cookie) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username": "admin", "password": "temporary-pass-12"}))).await;
+    let admin = cookie.unwrap();
+    let (status, changed, _) = call(&app, "POST", "/api/v1/auth/change-password", Some(&admin), Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"}))).await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let waiter = user(&app, &admin, &company, &branch, "server", "waiter").await;
+    let cook = user(&app, &admin, &company, &branch, "cook", "kitchen").await;
+    activate(&app, &waiter, &branch).await;
+    activate(&app, &cook, &branch).await;
+    let bill = add_bill(&app, &admin, &waiter, &company, &branch, "Soup", "Mesa 8").await;
+    let (_, draft, _) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&waiter), None).await;
+    let line = draft["lines"][0]["id"].as_str().unwrap();
+    let (status, error, _) = call(&app, "POST", &format!("/api/v1/kitchen/lines/{line}/ready"), Some(&cook), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{error}");
+    let (_, unchanged, _) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&waiter), None).await;
+    assert_eq!(unchanged["lines"][0]["ready"], false);
+    let (status, sent, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let (_, pending, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    assert_eq!(pending.as_array().unwrap().len(), 1);
+    assert_eq!(pending[0]["id"], line);
+    assert_eq!(pending[0]["quantity"], 2);
 }
 
 #[test]

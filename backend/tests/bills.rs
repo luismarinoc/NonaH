@@ -2560,6 +2560,77 @@ async fn close_requires_sent_lines_or_removal_and_preserves_existing_closes() {
 }
 
 #[tokio::test]
+async fn correcting_a_draft_note_merges_without_a_kitchen_notice() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let item = product(&app, &admin, &company, &branch, "Soup", 100).await;
+    let owner = waiter(&app, &admin, &company, &branch, "owner").await;
+    let bill = open_with_line(&app, &owner, &item, "Mesa 1").await;
+    let (_, added) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines"), Some(&owner), Some(json!({"product_id": item, "quantity": 1, "note": "No salt"}))).await;
+    let noted = added["lines"].as_array().unwrap().iter().find(|line| line["note"] == "No salt").unwrap()["id"].as_str().unwrap();
+    let plain = added["lines"].as_array().unwrap().iter().find(|line| line["note"] == "").unwrap()["id"].clone();
+    let (status, merged) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines/{noted}/note"), Some(&owner), Some(json!({"note": ""}))).await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+    assert_eq!(merged["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(merged["lines"][0]["id"], plain);
+    assert_eq!(merged["lines"][0]["quantity"], 2);
+    assert_eq!(merged["lines"][0]["round"], 1);
+    assert_eq!(merged["lines"][0]["sent_at"], Value::Null);
+    let (status, sent) = call(&app, "POST", &format!("/api/v1/bills/{bill}/send"), Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    assert_eq!(sent["round"], 1);
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    let pool = PgPoolOptions::new().max_connections(1).connect(&url).await.expect("connect");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM kitchen_voids WHERE bill_id = $1::uuid")
+        .bind(&bill).fetch_one(&pool).await.expect("count notices");
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn closing_statement_rejects_a_draft_and_leaves_the_bill_open() {
+    let _guard = lock().lock().await;
+    // This checks the closing statement itself, not just the earlier lines pre-check.
+    let source = include_str!("../src/lib.rs");
+    let close = source.split("async fn close_bill(").nth(1).expect("close handler")
+        .split("async fn set_operation_number(").next().expect("close statement");
+    let update = close.split("\"UPDATE bills\n").nth(1).expect("closing update")
+        .split("\",").next().expect("update end");
+    assert!(update.contains("AND NOT EXISTS (SELECT 1 FROM bill_lines WHERE bill_id = bills.id AND sent_at IS NULL)"), "closing UPDATE must reject draft lines");
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let item = product(&app, &admin, &company, &branch, "Soup", 100).await;
+    let owner = waiter(&app, &admin, &company, &branch, "owner").await;
+    let bill = open_with_line(&app, &owner, &item, "Mesa 1").await;
+    let (status, error) = call(&app, "POST", &format!("/api/v1/bills/{bill}/close"), Some(&owner), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(code(&error), Some("UNSENT_LINES"));
+    assert_eq!(error["error"]["message"], "Send or remove the products that never reached the kitchen");
+    let (_, unchanged) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&owner), None).await;
+    assert_eq!(unchanged["status"], "open");
+    assert_eq!(unchanged["operation_number"], Value::Null);
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    let pool = PgPoolOptions::new().max_connections(1).connect(&url).await.expect("connect");
+    let bill_id = sqlx::types::Uuid::parse_str(&bill).expect("bill id");
+    let (company_id, branch_id, owner_id): (sqlx::types::Uuid, sqlx::types::Uuid, sqlx::types::Uuid) =
+        sqlx::query_as("SELECT company_id, branch_id, created_by FROM bills WHERE id = $1")
+            .bind(bill_id).fetch_one(&pool).await.expect("bill scope");
+    // The SQL is extracted from this repository's close handler, not from request data.
+    let closing_sql = format!("UPDATE bills\n{update}");
+    let result = sqlx::query(sqlx::AssertSqlSafe(closing_sql.as_str()))
+        .bind(bill_id).bind(company_id).bind(branch_id).bind(None::<&str>).bind(owner_id)
+        .execute(&pool).await.expect("closing statement");
+    assert_eq!(result.rows_affected(), 0, "the closing UPDATE must reject the draft independently of the pre-check");
+    let (_, still_open) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&owner), None).await;
+    assert_eq!(still_open["status"], "open");
+    assert_eq!(still_open["operation_number"], Value::Null);
+}
+
+#[tokio::test]
 async fn sending_rounds_keeps_draft_merges_separate_and_audited() {
     let _guard = lock().lock().await;
     let app = app().await;
