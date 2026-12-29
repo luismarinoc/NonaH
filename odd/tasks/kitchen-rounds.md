@@ -19,7 +19,7 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
 
 ## Tasks
 
-- T1 [S1, S2, S5] worker — model and API: migration with `round` and `sent_at`, merge only inside the draft round, `POST /api/v1/bills/{id}/send`, kitchen reads sent and not ready, `minutes_waiting` from `sent_at`. Commit: pending
+- T1 [S1, S2, S5] worker — model and API: migration with `round` and `sent_at`, merge only inside the draft round, `POST /api/v1/bills/{id}/send`, kitchen reads sent and not ready, `minutes_waiting` from `sent_at`. RED: bills send returned 405 instead of 409; kitchen exposed a 40-minute draft. GREEN: focused bills 44/44 and kitchen 3/3; full `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1`: bills 44/44, identity 13/13, kitchen 3/3, waiter_screen 16/16. Commit: pending
 - T2 [S3, S4] worker — close guard with 409 `UNSENT_LINES`, void notices for removed sent lines, and the kitchen routes that read and dismiss them. Commit: pending
 - T3 [S1, S3] worker — waiter screen: draft lines marked as not sent, the "Enviar a cocina" button with its count, and the blocked close offering to send or remove. Commit: pending
 - T4 [S4, S5] worker — kitchen screen: lines grouped by table and round, waiting time from the send, and the ANULADO notice with its dismiss button. Commit: pending
@@ -31,4 +31,5 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
 - L2. Defect found while explaining the current flow: `add_line` merges with `ON CONFLICT ... DO UPDATE SET quantity = quantity + EXCLUDED.quantity, ready = false`, so adding one unit to an already cooked line puts the whole quantity back in the kitchen queue. The kitchen reads `2 ×` and cooks two. The round model removes the case instead of patching it.
 - L3. The approved fix for the delay clock (keep the original timestamp on merge) is absorbed by S5: the clock starts at the send, so there is nothing left to patch in `bill_lines.created_at`.
 - L4. Rejected alternative: keeping one line per product with sent and pending counters. It spreads partial states across every screen; the round keeps each line in exactly one state.
+- L6. Editing migration 015 after it had run against `nonah_test` broke the sqlx checksum and every bills test failed inside `migrate`. The test database was dropped and recreated. Also: `cargo test | grep` reports grep's exit code, so a failing suite can look like a pass; use `set -o pipefail` and read `PIPESTATUS`.
 - L5. Risk item 3: this changes the unique key of `bill_lines` and the merge that every waiter action depends on. T5 is mandatory.

@@ -121,6 +121,10 @@ async fn kitchen_sees_only_open_lines_in_its_active_branch_from_all_waiters() {
     let first_id = add_bill(&app, &admin, &first, &company, &branch, "Sopa", "Mesa 1").await;
     let second_id = add_bill(&app, &admin, &second, &company, &branch, "Pan", "Mesa 2").await;
     let closed_id = add_bill(&app, &admin, &first, &company, &branch, "Postre", "Mesa 3").await;
+    for (id, owner) in [(&first_id, &first), (&second_id, &second)] {
+        let (status, body, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/send"), Some(owner), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
     let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{closed_id}/close"), Some(&first), Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK);
     add_bill(&app, &admin, &other, &company, &other_branch, "Otro local", "Mesa 4").await;
@@ -142,6 +146,7 @@ async fn kitchen_sees_only_open_lines_in_its_active_branch_from_all_waiters() {
     assert_eq!(sopa["service"], "dine_in");
     assert_eq!(sopa["name"], "Sopa");
     assert_eq!(sopa["quantity"], 2);
+    assert_eq!(sopa["round"], 1);
     assert_eq!(sopa["note"], "");
     assert!(lines.iter().any(|line| line["bill_id"] == second_id && line["name"] == "Pan" && line["quantity"] == 2));
     assert!(lines.iter().all(|line| line["service"] == "dine_in"), "{lines:?}");
@@ -185,14 +190,28 @@ async fn kitchen_sees_only_open_lines_in_its_active_branch_from_all_waiters() {
         Some(json!({"product_id": sopa_product["id"], "quantity": 1})),
     )
     .await;
+    let (_, draft, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
+    assert!(draft.as_array().unwrap().iter().all(|line| line["name"] != "Sopa"));
+    let (status, body, _) = call(&app, "POST", &format!("/api/v1/bills/{first_id}/send"), Some(&first), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let (_, again, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
-    assert!(again.as_array().unwrap().iter().any(|line| line["name"] == "Sopa"));
+    let new_sopa = again.as_array().unwrap().iter().find(|line| line["name"] == "Sopa").unwrap();
+    assert_eq!(new_sopa["round"], 2);
+    assert_eq!(new_sopa["quantity"], 1);
+    assert_ne!(new_sopa["id"], sopa["id"]);
+    let (_, ticket, _) = call(&app, "GET", &format!("/api/v1/bills/{first_id}"), Some(&first), None).await;
+    assert!(ticket["lines"].as_array().unwrap().iter().any(|line| line["id"] == sopa["id"] && line["ready"] == true));
 }
 
-async fn shift_line_minutes(line: &str, minutes: i32) {
+async fn shift_line_minutes(line: &str, column: &str, minutes: i32) {
     let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
     let pool = PgPoolOptions::new().max_connections(1).connect(&url).await.expect("connect");
-    sqlx::query("UPDATE bill_lines SET created_at = created_at - make_interval(mins => $2) WHERE id = $1::uuid")
+    let query = match column {
+        "created_at" => "UPDATE bill_lines SET created_at = now() - make_interval(mins => $2) WHERE id = $1::uuid",
+        "sent_at" => "UPDATE bill_lines SET sent_at = now() - make_interval(mins => $2) WHERE id = $1::uuid",
+        _ => panic!("unsupported timestamp"),
+    };
+    sqlx::query(query)
         .bind(line)
         .bind(minutes)
         .execute(&pool)
@@ -201,7 +220,7 @@ async fn shift_line_minutes(line: &str, minutes: i32) {
 }
 
 #[tokio::test]
-async fn kitchen_waiting_time_survives_merging_a_product() {
+async fn kitchen_waiting_time_starts_when_the_draft_is_sent() {
     let _guard = lock().lock().await;
     let app = app().await;
     let (status, _, cookie) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username": "admin", "password": "temporary-pass-12"}))).await;
@@ -223,26 +242,23 @@ async fn kitchen_waiting_time_survives_merging_a_product() {
     assert_eq!(status, StatusCode::CREATED, "{bill}");
     let bill_id = bill["id"].as_str().unwrap();
     let path = format!("/api/v1/bills/{bill_id}/lines");
-    let (status, _, _) = call(&app, "POST", &path, Some(&waiter), Some(json!({"product_id": product["id"], "quantity": 1}))).await;
+    let (status, added, _) = call(&app, "POST", &path, Some(&waiter), Some(json!({"product_id": product["id"], "quantity": 1}))).await;
     assert_eq!(status, StatusCode::OK);
+    let line_id = added["lines"][0]["id"].as_str().unwrap();
+    shift_line_minutes(line_id, "created_at", 40).await;
+    let (status, draft, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    assert_eq!(draft, json!([]));
+    let (status, sent, _) = call(&app, "POST", &format!("/api/v1/bills/{bill_id}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
     let (status, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
     assert_eq!(status, StatusCode::OK, "{lines}");
-    let lines = lines.as_array().expect("lines array");
-    assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["minutes_waiting"], 0);
-    let line_id = lines[0]["id"].as_str().unwrap();
-    shift_line_minutes(line_id, 20).await;
+    assert_eq!(lines[0]["round"], 1);
+    shift_line_minutes(line_id, "sent_at", 20).await;
     let (status, aged, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
     assert_eq!(status, StatusCode::OK, "{aged}");
     assert_eq!(aged[0]["minutes_waiting"], 20);
-    let (status, _, _) = call(&app, "POST", &path, Some(&waiter), Some(json!({"product_id": product["id"], "quantity": 1}))).await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, merged, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
-    assert_eq!(status, StatusCode::OK, "{merged}");
-    assert_eq!(merged.as_array().unwrap().len(), 1);
-    assert_eq!(merged[0]["id"], line_id);
-    assert_eq!(merged[0]["minutes_waiting"], 20);
-    assert_eq!(merged[0]["quantity"], 2);
 }
 
 #[test]
