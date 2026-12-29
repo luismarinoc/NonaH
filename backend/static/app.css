@@ -677,3 +677,31 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   .menu-admin { grid-template-columns: 1fr; }
   .sheet { position: static; }
 }
+
+/* Company summary across branches */
+.summary { display: grid; gap: 0.8rem; margin-bottom: 1.2rem; }
+.summary .now-head h2 { margin: 0; font-size: 1.2rem; color: var(--brand-indigo); }
+.summary .now-head .back { min-height: 2.6rem; }
+.branch-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr)); gap: 0.7rem; }
+.branch-tile {
+  display: grid;
+  gap: 0.55rem;
+  text-align: left;
+  background: var(--ink-950);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--brand-indigo);
+  border-radius: 1rem;
+  padding: 0.9rem 1rem;
+  color: var(--brand-indigo);
+  box-shadow: 0 1px 2px rgb(20 41 80 / 0.08);
+}
+.branch-tile:hover, .branch-tile:focus-visible { border-top-color: var(--accent); }
+.branch-top { display: flex; justify-content: space-between; align-items: baseline; gap: 0.6rem; }
+.branch-name { font-size: 1.15rem; }
+.branch-sold { font-size: 1.35rem; font-weight: 800; }
+.branch-bar { height: 0.45rem; background: var(--ink-800); border-radius: 999px; overflow: hidden; }
+.branch-bar span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.branch-stats { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.8rem; margin: 0; font-size: 0.88rem; }
+.branch-stats dt { color: var(--muted); }
+.branch-stats dd { margin: 0; font-weight: 600; text-align: right; }
+.branch-top-products { margin: 0; font-size: 0.82rem; color: var(--stone-200); }

@@ -214,8 +214,9 @@ function setupScreen() {
     state.companyId = item.company.id;
     state.companyName = item.company.name;
     state.places = item.branches.map((branch) => ({ company: item.company, branch }));
-    screen(item.company.name, `<h2>Sucursales</h2><div class="stack" id="branches"></div>`, {
+    screen(item.company.name, `<section class="summary" id="summary" aria-live="polite"><p class="empty">Cargando el resumen de hoy…</p></section><h2>Sucursales</h2><div class="stack" id="branches"></div>`, {
       eyebrow: "Inicio",
+      panelClass: "selling",
       back: state.companies.length > 1 ? companiesHome : async () => {
         await api("POST", "/api/v1/auth/logout", {});
         loginScreen();
@@ -234,6 +235,85 @@ function setupScreen() {
     create.textContent = "Nueva sucursal";
     create.onclick = () => newBranch(item.company);
     list.append(create);
+    renderSummary(item);
+  }
+
+  // Today across every branch: company totals, then one comparable tile per
+  // branch. Tapping a tile opens that branch.
+  async function renderSummary(item) {
+    const box = document.querySelector("#summary");
+    if (!box) return;
+    const node = (tag, className, text) => {
+      const element = document.createElement(tag);
+      if (className) element.className = className;
+      if (text !== undefined) element.textContent = text;
+      return element;
+    };
+    let data;
+    try {
+      data = await api("GET", "/api/v1/companies/" + item.company.id + "/summary");
+    } catch (error) {
+      box.replaceChildren(node("p", "error", error.message));
+      return;
+    }
+    if (!document.body.contains(box)) return;
+    box.replaceChildren();
+    const head = node("div", "now-head");
+    head.append(node("h2", "", "Hoy en todas las sucursales"));
+    const refresh = node("button", "back", "Actualizar");
+    refresh.type = "button";
+    refresh.onclick = () => renderSummary(item);
+    head.append(refresh);
+    box.append(head);
+
+    const totals = data.totals || {};
+    const kpis = node("div", "kpis");
+    const kpi = (label, value, hint, tone) => {
+      const figure = node("div", "kpi " + (tone || ""));
+      figure.append(node("span", "kpi-label", label), node("strong", "kpi-value", value));
+      if (hint) figure.append(node("span", "kpi-hint", hint));
+      return figure;
+    };
+    kpis.append(
+      kpi("Vendido hoy", money(totals.sold_total || 0), (totals.closed_count || 0) + " cuentas cerradas", "good"),
+      kpi("Ticket promedio", money(totals.average_ticket || 0), "por cuenta cerrada"),
+      kpi("En mesa ahora", money(totals.open_total || 0), (totals.open_count || 0) + " mesas abiertas", "live"),
+      kpi("Para llevar", String(totals.takeaway_count || 0), "cuentas cerradas hoy"),
+      kpi("Anuladas", String(totals.cancelled_count || 0), "no suman al total", "muted"),
+    );
+    box.append(kpis);
+
+    const grid = node("div", "branch-grid");
+    const best = Math.max(1, ...(data.branches || []).map((row) => row.sold_total || 0));
+    const company = totals.sold_total || 0;
+    for (const row of data.branches || []) {
+      const branch = item.branches.find((entry) => entry.id === row.branch_id);
+      const tile = node("button", "branch-tile");
+      tile.type = "button";
+      const top = node("div", "branch-top");
+      top.append(node("strong", "branch-name", row.name), node("span", "branch-sold", money(row.sold_total)));
+      const bar = node("div", "branch-bar");
+      const fill = node("span", "");
+      fill.style.width = Math.round(((row.sold_total || 0) / best) * 100) + "%";
+      bar.append(fill);
+      const share = company ? Math.round(((row.sold_total || 0) / company) * 100) : 0;
+      const stats = node("dl", "branch-stats");
+      const stat = (label, value) => {
+        stats.append(node("dt", "", label), node("dd", "", value));
+      };
+      stat("Parte del día", share + "%");
+      stat("Cerradas", String(row.closed_count));
+      stat("Ticket promedio", money(row.average_ticket));
+      stat("Abiertas", row.open_count + " · " + money(row.open_total));
+      stat("Anuladas", String(row.cancelled_count));
+      stat("Para llevar", String(row.takeaway_count));
+      const best3 = (row.top_products || []).map((entry) => entry.quantity + " × " + entry.name).join(" · ");
+      tile.append(top, bar, stats, node("p", "branch-top-products", best3 ? "Más vendido: " + best3 : "Todavía sin ventas hoy"));
+      if (branch) tile.onclick = () => localHome(item.company, branch);
+      grid.append(tile);
+    }
+    if ((data.branches || []).length === 0) grid.append(node("p", "empty", "Todavía no hay sucursales activas."));
+    box.append(grid);
   }
 
   function goHome() {

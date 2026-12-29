@@ -89,6 +89,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/companies", post(create_company).get(list_companies))
         .route("/api/v1/companies/{id}", get(get_company))
         .route("/api/v1/companies/{id}/branches", post(create_branch).get(list_branches))
+        .route("/api/v1/companies/{id}/summary", get(company_summary))
         .route("/api/v1/branches/{id}/day", get(branch_day))
         .route("/api/v1/branches/{id}/events", get(branch_events))
         .route("/api/v1/branches/{id}/products", get(branch_products))
@@ -516,6 +517,114 @@ struct DayBill {
     closed_at: Option<String>,
     items: i32,
     total: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct BranchSummary {
+    id: Uuid,
+    name: String,
+    sold_total: i64,
+    closed_count: i32,
+    open_count: i32,
+    open_total: i64,
+    cancelled_count: i32,
+    takeaway_count: i32,
+}
+
+fn average(total: i64, count: i32) -> i64 {
+    if count == 0 { 0 } else { (total as f64 / count as f64).round() as i64 }
+}
+
+/// Today's figures for every active branch of a company, each in its own
+/// timezone, plus company totals. Admin or company admin only.
+async fn company_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(company_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await {
+        return forbidden();
+    }
+    let rows = sqlx::query_as::<_, BranchSummary>(
+        "SELECT br.id, br.name,
+                COALESCE(sum(t.total) FILTER (WHERE t.status = 'closed' AND t.closed_today), 0)::bigint AS sold_total,
+                count(t.id) FILTER (WHERE t.status = 'closed' AND t.closed_today)::int AS closed_count,
+                count(t.id) FILTER (WHERE t.status = 'open')::int AS open_count,
+                COALESCE(sum(t.total) FILTER (WHERE t.status = 'open'), 0)::bigint AS open_total,
+                count(t.id) FILTER (WHERE t.status = 'cancelled' AND t.touched_today)::int AS cancelled_count,
+                count(t.id) FILTER (WHERE t.status = 'closed' AND t.closed_today AND t.service = 'takeaway')::int AS takeaway_count
+         FROM branches br
+         LEFT JOIN (
+             SELECT b.id, b.branch_id, b.status, b.service,
+                    COALESCE((b.closed_at AT TIME ZONE tz.timezone)::date = (now() AT TIME ZONE tz.timezone)::date, false) AS closed_today,
+                    (COALESCE(b.closed_at, b.created_at) AT TIME ZONE tz.timezone)::date = (now() AT TIME ZONE tz.timezone)::date AS touched_today,
+                    COALESCE((SELECT sum(bl.quantity * bl.unit_amount) FROM bill_lines bl WHERE bl.bill_id = b.id), 0)::bigint AS total
+             FROM bills b
+             JOIN branches tz ON tz.id = b.branch_id
+             WHERE b.company_id = $1
+         ) t ON t.branch_id = br.id
+         WHERE br.company_id = $1 AND br.status = 'active'
+         GROUP BY br.id, br.name
+         ORDER BY br.name",
+    )
+    .bind(company_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    let sold = sqlx::query_as::<_, (Uuid, String, i64)>(
+        "SELECT b.branch_id, bl.name, sum(bl.quantity)::bigint
+         FROM bills b
+         JOIN branches br ON br.id = b.branch_id
+         JOIN bill_lines bl ON bl.bill_id = b.id
+         WHERE b.company_id = $1 AND b.status = 'closed'
+           AND (b.closed_at AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date
+         GROUP BY b.branch_id, bl.name
+         ORDER BY b.branch_id, sum(bl.quantity) DESC, bl.name",
+    )
+    .bind(company_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(sold) = sold else {
+        return internal();
+    };
+    let top = |branch_id: Uuid| {
+        sold.iter()
+            .filter(|(id, _, _)| *id == branch_id)
+            .take(3)
+            .map(|(_, name, quantity)| json!({ "name": name, "quantity": quantity }))
+            .collect::<Vec<_>>()
+    };
+    let sold_total: i64 = rows.iter().map(|row| row.sold_total).sum();
+    let closed_count: i32 = rows.iter().map(|row| row.closed_count).sum();
+    Json(json!({
+        "totals": {
+            "sold_total": sold_total,
+            "closed_count": closed_count,
+            "average_ticket": average(sold_total, closed_count),
+            "open_count": rows.iter().map(|row| row.open_count).sum::<i32>(),
+            "open_total": rows.iter().map(|row| row.open_total).sum::<i64>(),
+            "cancelled_count": rows.iter().map(|row| row.cancelled_count).sum::<i32>(),
+            "takeaway_count": rows.iter().map(|row| row.takeaway_count).sum::<i32>()
+        },
+        "branches": rows.iter().map(|row| json!({
+            "branch_id": row.id,
+            "name": row.name,
+            "sold_total": row.sold_total,
+            "closed_count": row.closed_count,
+            "average_ticket": average(row.sold_total, row.closed_count),
+            "open_count": row.open_count,
+            "open_total": row.open_total,
+            "cancelled_count": row.cancelled_count,
+            "takeaway_count": row.takeaway_count,
+            "top_products": top(row.id)
+        })).collect::<Vec<_>>()
+    }))
+    .into_response()
 }
 
 async fn get_company(

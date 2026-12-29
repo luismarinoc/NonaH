@@ -1576,3 +1576,76 @@ async fn the_admin_edits_a_product_sheet_and_a_bad_edit_changes_nothing() {
     let (status, _) = call(&app, "POST", &format!("/api/v1/products/{missing}"), Some(&admin), Some(json!({"name": "X"}))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn the_admin_compares_every_branch_of_the_company_for_today() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let other_company = company(&app, &admin, "E02").await;
+    let company = company(&app, &admin, "E01").await;
+    let south = branch(&app, &admin, &company, "S02").await;
+    let foreign = branch(&app, &admin, &other_company, "S09").await;
+    let north = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &north, "Hamburguesa", 3500).await;
+    let drink = product(&app, &admin, &company, &south, "Bebida", 1500).await;
+    let alien = product(&app, &admin, &other_company, &foreign, "Ajeno", 9000).await;
+    let stranger = waiter(&app, &admin, &other_company, &foreign, "ajeno").await;
+    let far = waiter(&app, &admin, &company, &south, "sur").await;
+    let near = waiter(&app, &admin, &company, &north, "norte").await;
+
+    let one = open_with_line(&app, &near, &burger, "Mesa 1").await;
+    let two = open_with_line(&app, &near, &burger, "Mesa 2").await;
+    let _ = call(&app, "POST", &format!("/api/v1/bills/{two}/lines"), Some(&near), Some(json!({"product_id": burger, "quantity": 1}))).await;
+    let _open = open_with_line(&app, &near, &burger, "Mesa 3").await;
+    let voided = open_with_line(&app, &near, &burger, "Mesa 4").await;
+    for id in [&one, &two] {
+        let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&near), Some(json!({}))).await;
+        assert_eq!(closed, StatusCode::OK);
+    }
+    let (cancelled, _) = call(&app, "POST", &format!("/api/v1/bills/{voided}/cancel"), Some(&near), Some(json!({}))).await;
+    assert_eq!(cancelled, StatusCode::OK);
+    let (_, to_go) = call(&app, "POST", "/api/v1/bills", Some(&far), Some(json!({"table_label": "Juan", "service": "takeaway"}))).await;
+    let to_go = to_go["id"].as_str().unwrap().to_string();
+    let _ = call(&app, "POST", &format!("/api/v1/bills/{to_go}/lines"), Some(&far), Some(json!({"product_id": drink, "quantity": 1}))).await;
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{to_go}/close"), Some(&far), Some(json!({}))).await;
+    assert_eq!(closed, StatusCode::OK);
+    let elsewhere = open_with_line(&app, &stranger, &alien, "Mesa 1").await;
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{elsewhere}/close"), Some(&stranger), Some(json!({}))).await;
+    assert_eq!(closed, StatusCode::OK);
+
+    let summary = format!("/api/v1/companies/{company}/summary");
+    let (denied, _) = call(&app, "GET", &summary, Some(&near), None).await;
+    assert_eq!(denied, StatusCode::FORBIDDEN);
+    let (status, body) = call(&app, "GET", &summary, Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let totals = &body["totals"];
+    assert_eq!(totals["sold_total"], json!(12000));
+    assert_eq!(totals["closed_count"], json!(3));
+    assert_eq!(totals["average_ticket"], json!(4000));
+    assert_eq!(totals["open_count"], json!(1));
+    assert_eq!(totals["open_total"], json!(3500));
+    assert_eq!(totals["cancelled_count"], json!(1));
+    assert_eq!(totals["takeaway_count"], json!(1));
+
+    let branches = body["branches"].as_array().unwrap();
+    assert_eq!(branches.len(), 2, "{body}");
+    let find = |id: &str| branches.iter().find(|row| row["branch_id"] == id).unwrap().clone();
+    let n = find(&north);
+    assert_eq!(n["sold_total"], json!(10500));
+    assert_eq!(n["closed_count"], json!(2));
+    assert_eq!(n["average_ticket"], json!(5250));
+    assert_eq!(n["open_count"], json!(1));
+    assert_eq!(n["open_total"], json!(3500));
+    assert_eq!(n["cancelled_count"], json!(1));
+    assert_eq!(n["takeaway_count"], json!(0));
+    assert_eq!(n["top_products"], json!([{"name": "Hamburguesa", "quantity": 3}]));
+    let s = find(&south);
+    assert_eq!(s["sold_total"], json!(1500));
+    assert_eq!(s["closed_count"], json!(1));
+    assert_eq!(s["average_ticket"], json!(1500));
+    assert_eq!(s["open_count"], json!(0));
+    assert_eq!(s["takeaway_count"], json!(1));
+    assert!(s["name"].is_string());
+}
