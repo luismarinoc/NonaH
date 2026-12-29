@@ -1034,3 +1034,10 @@ fn a_product_picks_its_category_from_a_list_that_has_its_own_screen() {
     assert!(script.contains("remove.textContent = \"Eliminar\";"));
     assert!(!script.contains("hide.textContent"));
 }
+
+#[test]
+fn opening_a_table_suggests_a_name_without_overwriting_what_was_typed() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("\"/api/v1/bills/suggested-names\" + branchQuery"));
+    assert!(script.contains("if (field.value.trim() !== suggested) return;"));
+}

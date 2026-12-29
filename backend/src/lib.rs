@@ -140,6 +140,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/catalog", get(catalog))
         .route("/api/v1/bills/current", get(current_bill))
         .route("/api/v1/bills/open", get(open_bills))
+        .route("/api/v1/bills/suggested-names", get(suggested_names))
         .route("/api/v1/bills/today", get(todays_bills))
         .route("/api/v1/kitchen/lines", get(kitchen_lines))
         .route("/api/v1/kitchen/lines/{id}/ready", post(mark_line_ready))
@@ -3886,6 +3887,49 @@ struct CatalogItem {
     description: String,
     ingredients: String,
     priced: bool,
+}
+
+/// First "<prefix> N" no open table of the branch is using, however the
+/// existing ones were spaced or cased.
+fn first_free_name(labels: &[String], prefix: &str) -> String {
+    let wanted = prefix.to_lowercase();
+    let taken: std::collections::HashSet<u32> = labels
+        .iter()
+        .filter_map(|label| label.trim().to_lowercase().strip_prefix(&wanted)?.trim().parse().ok())
+        .collect();
+    let mut number = 1;
+    while taken.contains(&number) {
+        number += 1;
+    }
+    format!("{prefix} {number}")
+}
+
+/// Names for the next table. A waiter only sees their own tables, so the
+/// whole branch has to be checked here and not in the screen.
+async fn suggested_names(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<BranchQuery>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let (company_id, branch_id) = match branch_scope(&state, &actor, query.branch_id).await {
+        Ok(scope) => scope,
+        Err(response) => return response,
+    };
+    let labels = sqlx::query_scalar::<_, String>(
+        "SELECT table_label FROM bills
+         WHERE company_id = $1 AND branch_id = $2 AND status = 'open' AND table_label IS NOT NULL",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(labels) = labels else {
+        return internal();
+    };
+    Json(json!({
+        "dine_in": first_free_name(&labels, "Mesa"),
+        "takeaway": first_free_name(&labels, "Para llevar")
+    }))
+    .into_response()
 }
 
 async fn open_bills(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<BranchQuery>) -> Response {

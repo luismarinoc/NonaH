@@ -2103,6 +2103,17 @@ async function floor(options = {}) {
     strip.classList.add("nudge");
   }
   let newService = "dine_in";
+  let suggested = "";
+  let freeNames = {};
+  // Fills the name in, unless the waiter already typed something else.
+  function suggestName() {
+    const field = document.querySelector("#table");
+    if (!field) return;
+    if (field.value.trim() !== suggested) return;
+    suggested = freeNames[newService] || "";
+    field.value = suggested;
+    field.select();
+  }
   function paintService(group, value) {
     for (const button of group.querySelectorAll("button")) {
       const on = button.dataset.service === value;
@@ -2115,6 +2126,7 @@ async function floor(options = {}) {
     button.onclick = () => {
       newService = button.dataset.service;
       paintService(newServiceGroup, newService);
+      suggestName();
     };
   }
   const ticketService = document.querySelector("#ticket-service");
@@ -2139,13 +2151,22 @@ async function floor(options = {}) {
       hideDay();
       bill = { status: "none", lines: [], total: 0 };
       renderBill();
-      flash("Escribí el nombre y tocá Abrir mesa, o elegí una mesa de arriba.");
+      flash("Usá el nombre sugerido o escribí otro, y tocá Abrir mesa.");
       renderOpen().catch(showError);
       newService = "dine_in";
       paintService(newServiceGroup, newService);
       const input = document.querySelector("#table");
       input.value = "";
+      suggested = "";
+      freeNames = {};
       input.focus();
+      // Without a suggestion the name is simply typed by hand.
+      api("GET", "/api/v1/bills/suggested-names" + branchQuery)
+        .then((names) => {
+          freeNames = names;
+          suggestName();
+        })
+        .catch(() => {});
     } else {
       flash("");
     }

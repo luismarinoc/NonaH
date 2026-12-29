@@ -1090,3 +1090,41 @@ async fn deleting_a_product_is_for_admins_keeps_sales_and_frees_its_name() {
     let (status, body, _) = call(&app, "POST", &products, Some(&admin), Some(json!({"name": "Soup"}))).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
+
+#[tokio::test]
+async fn a_new_table_is_suggested_the_first_free_name_in_the_whole_branch() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    let other_branch = create_branch(&app, &admin, &company, "S02").await;
+    let colleague = user(&app, &admin, &company, &branch, "colleague", "waiter").await;
+    activate(&app, &colleague, &branch).await;
+    let uri = "/api/v1/bills/suggested-names";
+    let (status, body, _) = call(&app, "GET", uri, Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"dine_in": "Mesa 1", "takeaway": "Para llevar 1"}));
+
+    // A colleague's tables count even though this waiter cannot see them, and
+    // names typed by hand count however they were spaced or cased.
+    let mut second = String::new();
+    for (session, label) in [(&waiter, "mesa1"), (&colleague, "Mesa 2"), (&colleague, "MESA  03"), (&waiter, "Mesa 5"), (&waiter, "Mesa de Luisa"), (&waiter, "Mesa 99999999999"), (&colleague, "Para llevar 1")] {
+        let (status, bill, _) = call(&app, "POST", "/api/v1/bills", Some(session), Some(json!({"table_label": label}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{bill}");
+        if label == "Mesa 2" {
+            second = bill["id"].as_str().unwrap().to_string();
+        }
+    }
+    let (_, body, _) = call(&app, "GET", uri, Some(&waiter), None).await;
+    assert_eq!(body, json!({"dine_in": "Mesa 4", "takeaway": "Para llevar 2"}));
+
+    // A table that is no longer open gives its name back.
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{second}/cancel"), Some(&colleague), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body, _) = call(&app, "GET", &format!("{uri}?branch_id={branch}"), Some(&admin), None).await;
+    assert_eq!(body["dine_in"], "Mesa 2");
+    let (_, body, _) = call(&app, "GET", &format!("{uri}?branch_id={other_branch}"), Some(&admin), None).await;
+    assert_eq!(body["dine_in"], "Mesa 1");
+    let (status, _, _) = call(&app, "GET", uri, Some(&admin), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let _ = cook;
+}

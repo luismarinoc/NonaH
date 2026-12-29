@@ -82,6 +82,9 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
   Check: the product sheet picks "Categoría" from a list; "Categorías" creates, renames and deletes empty ones.
 - S11. "En los productos no tengo forma de eliminar el producto a sí mismo. Solo los administradores pueden eliminar productos."
   Check: "Eliminar" replaces "Ocultar" on the menu, only an admin can do it, past sales stay, and the name can be used again.
+- S12. "Necesito que cuando se cree la mesa, sugieras el nombre de la mesa."
+  Check: the form opens with the first free "Mesa N" of the branch ("Para llevar N" for takeaway); typing another name wins.
+- T15 [S12] parent — the server suggests, because a waiter cannot see colleagues' tables.
 - T14 [S11] parent — the hidden row stays for its sales; the unique name now covers active products only (migration 019).
 - T13 [S10] parent — migration 019 gives categories their own table. The kitchen exemption moves from the name to the category, so renaming "Bebidas" does not send drinks to the kitchen. "Otros" is fixed.
 
