@@ -2677,6 +2677,41 @@ struct CloseBody {
     operation_number: Option<String>,
 }
 
+/// Explains why a close changed nothing. A draft line is the ordinary reason,
+/// but the bill may also have been closed or cancelled by another request
+/// between the first read and the closing statement.
+async fn close_refusal(
+    state: &AppState,
+    bill_id: Uuid,
+    company_id: Uuid,
+    branch_id: Uuid,
+    owner: Uuid,
+) -> Response {
+    let current = sqlx::query_as::<_, (String, Option<String>, bool)>(
+        "SELECT b.status, b.operation_number,
+                EXISTS(SELECT 1 FROM bill_lines WHERE bill_id = b.id AND sent_at IS NULL)
+         FROM bills b
+         WHERE b.id = $1 AND b.company_id = $2 AND b.branch_id = $3 AND b.created_by = $4",
+    )
+    .bind(bill_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(owner)
+    .fetch_optional(&state.pool)
+    .await;
+    let Ok(Some((status, stored_number, unsent))) = current else {
+        return not_found();
+    };
+    if unsent {
+        return error_response(StatusCode::CONFLICT, "UNSENT_LINES", "Send or remove the products that never reached the kitchen");
+    }
+    match status.as_str() {
+        "cancelled" => error_response(StatusCode::CONFLICT, "BILL_CANCELLED", "Bill is cancelled"),
+        "closed" => bill_summary(state, bill_id, stored_number).await,
+        _ => internal(),
+    }
+}
+
 async fn close_bill(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2738,6 +2773,11 @@ async fn close_bill(
             return operation_number_conflict();
         }
     }
+    // The draft check lives inside the statement that closes, so a product
+    // added while this runs cannot land on a closed bill: `add_line` holds the
+    // bill row with SELECT ... FOR UPDATE, this UPDATE waits for that row, and
+    // Postgres re-evaluates the condition against the committed version, where
+    // the new draft is visible.
     let updated = sqlx::query(
         "UPDATE bills
          SET status = 'closed', closed_at = now(), operation_number = $4
@@ -2756,8 +2796,12 @@ async fn close_bill(
         Err(error) if is_unique_violation(&error) => return operation_number_conflict(),
         Err(_) => return internal(),
     };
+    // No affected row does not prove a draft: someone else may have closed or
+    // cancelled this bill in between. Read the bill again and answer what is
+    // actually true, instead of telling the waiter to send products that may
+    // not exist.
     if updated.rows_affected() == 0 {
-        return error_response(StatusCode::CONFLICT, "UNSENT_LINES", "Send or remove the products that never reached the kitchen");
+        return close_refusal(&state, bill_id, company_id, branch_id, owner).await;
     }
     if updated.rows_affected() == 1 {
         let total = bill_total(&state, bill_id).await;
