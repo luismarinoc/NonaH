@@ -888,7 +888,7 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 .trio-all { background: var(--brand-indigo); }
 .trio-all strong, .trio-all small, .trio-all .kpi-label { color: #ffffff; }
 
-#branches + h2 { margin-top: 1.4rem; }
+#company-nav + h2 { margin-top: 1.4rem; }
 
 .now-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.6rem; }
 .now-actions button { min-height: 3.2rem; }

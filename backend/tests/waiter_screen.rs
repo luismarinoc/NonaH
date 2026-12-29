@@ -1028,7 +1028,6 @@ fn the_admin_opens_the_kitchen_from_the_branch_menu_and_only_watches() {
 fn a_product_picks_its_category_from_a_list_that_has_its_own_screen() {
     let script = include_str!("../static/app.js");
     assert!(script.contains("<label>Categoría<select name=\"category\" required></select></label>"));
-    assert!(script.contains("[\"Categorías\", () => categoriesScreen()]"));
     assert!(!script.contains("Familia"));
     assert!(!script.contains("datalist"));
     assert!(script.contains("remove.textContent = \"Eliminar\";"));
@@ -1040,4 +1039,50 @@ fn opening_a_table_suggests_a_name_without_overwriting_what_was_typed() {
     let script = include_str!("../static/app.js");
     assert!(script.contains("\"/api/v1/bills/suggested-names\" + branchQuery"));
     assert!(script.contains("if (field.value.trim() !== suggested) return;"));
+}
+
+#[test]
+fn the_company_menu_lives_at_the_start_and_the_branch_keeps_only_its_own() {
+    let script = include_str!("../static/app.js");
+    let part = |from: &str, to: &str| {
+        let start = script.find(from).unwrap();
+        &script[start..start + script[start..].find(to).unwrap()]
+    };
+    let home = part("function companyHome(", "function shiftDay(");
+    assert!(home.contains("[\"Carta\", () => menuScreen(item)]"));
+    assert!(home.contains("[\"Categorías\", () => categoriesScreen(item)]"));
+    assert!(home.contains("() => usersScreen(item)]"));
+
+    let branch = part("function localHome(", "async function menuScreen(");
+    for own in ["Personal", "Ahora en el local", "Cocina", "Ventas por período", "Datos de la sucursal"] {
+        assert!(branch.contains(&format!("[\"{own}\"")), "{own}");
+    }
+    assert!(!branch.contains("Carta") && !branch.contains("Categorías"));
+
+    // The menu belongs to the company: nothing in it depends on a branch.
+    assert!(!part("async function menuScreen(", "const ROLE_LABELS").contains("branchId"));
+
+    // Staff shows and creates people of the open branch only.
+    let staff = part("async function staffScreen(", "function periodScreen(");
+    assert!(!staff.contains("<select id=\"staff-branch\""));
+    assert!(staff.contains("branch_id: state.branchId"));
+    assert!(staff.contains("ROLE_LABELS[person.role]"));
+}
+
+#[test]
+fn the_start_screen_opens_branches_from_their_cards_only() {
+    let script = include_str!("../static/app.js");
+    let part = |from: &str, to: &str| {
+        let start = script.find(from).unwrap();
+        &script[start..start + script[start..].find(to).unwrap()]
+    };
+    let home = part("function companyHome(", "function shiftDay(");
+    assert!(home.contains("newBranch(item.company)"));
+    assert!(!home.contains("localHome("), "branches are not repeated under Sucursales");
+
+    // The card is the way in; without figures the names still open the branch.
+    let summary = part("async function renderSummary(", "const head = node(");
+    assert!(summary.contains("for (const branch of item.branches)"));
+    assert!(summary.contains("localHome(item.company, branch)"));
+    assert!(script.contains("if (branch) tile.onclick = () => localHome(item.company, branch);"));
 }

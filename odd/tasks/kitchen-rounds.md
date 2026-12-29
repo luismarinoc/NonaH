@@ -84,6 +84,12 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
   Check: "Eliminar" replaces "Ocultar" on the menu, only an admin can do it, past sales stay, and the name can be used again.
 - S12. "Necesito que cuando se cree la mesa, sugieras el nombre de la mesa."
   Check: the form opens with the first free "Mesa N" of the branch ("Para llevar N" for takeaway); typing another name wins.
+- S13. "en carta, el menú es igual para todos; debería estar fuera de la sucursal. Las categorías también deberían estar fuera. El personal: me gustaría que ahí apareciera solo el personal de Huechuraba o de la sucursal que corresponda."
+  Check: Carta and Categorías open from the company start screen; the branch menu keeps Personal, Ahora en el local, Cocina, Ventas por período and Datos de la sucursal; Personal shows and creates people of the open branch only.
+- S14. "en Sucursal solo quiero que aparezca Nueva sucursal, ya que arriba aparecen todas las sucursales y yo, al darle clic, me voy a la sucursal."
+  Check: Sucursales on the start screen holds only Nueva sucursal; the cards open each branch, and if the figures cannot be read the names take their place.
+- T17 [S14] parent — RED: the branch names repeated in `companyHome`.
+- T16 [S13] parent — `GET /api/v1/companies/{id}/products` and `POST /api/v1/companies/{id}/prices` serve the menu without a branch; the branch routes stay. RED: 405 and the missing company buttons.
 - T15 [S12] parent — the server suggests, because a waiter cannot see colleagues' tables.
 - T14 [S11] parent — the hidden row stays for its sales; the unique name now covers active products only (migration 019).
 - T13 [S10] parent — migration 019 gives categories their own table. The kitchen exemption moves from the name to the category, so renaming "Bebidas" does not send drinks to the kitchen. "Otros" is fixed.

@@ -264,7 +264,7 @@ function setupScreen() {
     state.companyId = item.company.id;
     state.companyName = item.company.name;
     state.places = item.branches.map((branch) => ({ company: item.company, branch }));
-    screen(item.company.name, `<section class="summary" id="summary" aria-live="polite"><p class="empty">Cargando el resumen de hoy…</p></section><h2>Sucursales</h2><div class="stack" id="branches"></div><h2>Usuarios</h2><div class="stack" id="people-entry"></div>`, {
+    screen(item.company.name, `<section class="summary" id="summary" aria-live="polite"><p class="empty">Cargando el resumen de hoy…</p></section><h2>Toda la empresa</h2><div class="stack" id="company-nav"></div><h2>Sucursales</h2><div class="stack" id="branches"></div>`, {
       eyebrow: "Inicio",
       panelClass: "selling",
       back: state.companies.length > 1 ? companiesHome : async () => {
@@ -274,22 +274,23 @@ function setupScreen() {
       backLabel: state.companies.length > 1 ? "Empresas" : "Salir",
     });
     const list = document.querySelector("#branches");
-    for (const branch of item.branches) {
-      const button = document.createElement("button");
-      button.textContent = branch.name;
-      button.onclick = () => localHome(item.company, branch);
-      list.append(button);
-    }
     const create = document.createElement("button");
     create.className = "back";
     create.textContent = "Nueva sucursal";
     create.onclick = () => newBranch(item.company);
     list.append(create);
-    const people = document.createElement("button");
-    people.type = "button";
-    people.textContent = "Usuarios y sucursales asignadas";
-    people.onclick = () => usersScreen(item);
-    document.querySelector("#people-entry").append(people);
+    // What every branch shares: one menu, its categories and the people.
+    for (const [label, open] of [
+      ["Carta", () => menuScreen(item)],
+      ["Categorías", () => categoriesScreen(item)],
+      ["Usuarios y sucursales asignadas", () => usersScreen(item)],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.onclick = open;
+      document.querySelector("#company-nav").append(button);
+    }
     renderSummary(item);
   }
 
@@ -320,7 +321,15 @@ function setupScreen() {
     try {
       data = await api("GET", "/api/v1/companies/" + item.company.id + "/summary" + (date ? "?date=" + encodeURIComponent(date) : ""));
     } catch (error) {
-      box.replaceChildren(node("p", "error", error.message));
+      // The tiles are the way into a branch: without figures, keep the names.
+      const names = node("div", "stack");
+      for (const branch of item.branches) {
+        const button = node("button", "", branch.name);
+        button.type = "button";
+        button.onclick = () => localHome(item.company, branch);
+        names.append(button);
+      }
+      box.replaceChildren(node("p", "error", error.message), names);
       return;
     }
     if (!document.body.contains(box)) return;
@@ -538,8 +547,6 @@ function setupScreen() {
     });
     const nav = document.querySelector("#local-nav");
     for (const item of [
-      ["Carta", () => menuScreen()],
-      ["Categorías", () => categoriesScreen()],
       ["Personal", () => staffScreen()],
       ["Ahora en el local", () => dayScreen()],
       ["Cocina", () => location.assign("/kitchen.html?branch=" + encodeURIComponent(state.branchId))],
@@ -553,7 +560,7 @@ function setupScreen() {
     }
   }
 
-  async function menuScreen() {
+  async function menuScreen(item) {
     screen("Carta", `
       <div class="menu-admin">
         <section class="menu-list" id="priced" aria-label="Productos por categoría"></section>
@@ -579,7 +586,7 @@ function setupScreen() {
           </div>
           <p class="error"></p>
         </form>
-      </div>`, { panelClass: "selling", back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName, branch: state.branchName });
+      </div>`, { panelClass: "selling", back: () => companyHome(item), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: item.company.name });
     const form = document.querySelector("#product");
     const list = document.querySelector("#ingredient-list");
     const ingredientInput = document.querySelector("#ingredient-input");
@@ -680,12 +687,12 @@ function setupScreen() {
           await api("POST", "/api/v1/products/" + editing.id, sheet);
           id = editing.id;
           if (amount !== editing.amount) {
-            await api("POST", `/api/v1/branches/${state.branchId}/prices`, { product_id: id, amount });
+            await api("POST", `/api/v1/companies/${state.companyId}/prices`, { product_id: id, amount });
           }
         } else {
           const product = await api("POST", `/api/v1/companies/${state.companyId}/products`, sheet);
           id = product.id;
-          await api("POST", `/api/v1/branches/${state.branchId}/prices`, { product_id: id, amount });
+          await api("POST", `/api/v1/companies/${state.companyId}/prices`, { product_id: id, amount });
         }
         resetSheet();
         await loadProducts(editSheet);
@@ -714,7 +721,7 @@ function setupScreen() {
     await loadProducts(editSheet);
   }
 
-  async function categoriesScreen() {
+  async function categoriesScreen(item) {
     screen("Categorías", `
       <div class="menu-admin">
         <section class="menu-list" id="category-list" aria-label="Categorías de la carta"></section>
@@ -725,7 +732,7 @@ function setupScreen() {
           <div class="sheet-actions"><button class="primary" type="submit">Agregar categoría</button></div>
           <p class="error"></p>
         </form>
-      </div>`, { panelClass: "selling", back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName, branch: state.branchName });
+      </div>`, { panelClass: "selling", back: () => companyHome(item), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: item.company.name });
     const form = document.querySelector("#new-category");
     form.onsubmit = async (event) => {
       event.preventDefault();
@@ -815,7 +822,7 @@ function setupScreen() {
   }
 
   async function loadProducts(onEdit) {
-    const products = await api("GET", "/api/v1/branches/" + state.branchId + "/products");
+    const products = await api("GET", "/api/v1/companies/" + state.companyId + "/products");
     const box = document.querySelector("#priced");
     box.replaceChildren();
     const groups = new Map();
@@ -827,7 +834,7 @@ function setupScreen() {
     if (products.length === 0) {
       const empty = document.createElement("p");
       empty.className = "empty";
-      empty.textContent = "Todavía no hay productos en esta sucursal.";
+      empty.textContent = "Todavía no hay productos en la carta.";
       box.append(empty);
     }
     for (const [family, items] of groups) {
@@ -1127,32 +1134,15 @@ function setupScreen() {
   }
 
   async function staffScreen() {
-    screen("Personal", `<div id="staff"></div><form id="waiter" class="stack"><label>Sucursal<select id="staff-branch" name="branch_id" required></select></label><label>Rol<select name="role"><option value="waiter">Garz\u00f3n</option><option value="kitchen">Cocina</option></select></label><label>Usuario<input name="username" autocomplete="off" required></label><label>Contrase\u00f1a temporal<input name="password" type="password" minlength="12" required></label><button class="primary" type="submit">Crear</button></form><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName, branch: state.branchName });
-    const branchSelect = document.querySelector("#staff-branch");
-    const branches = await api("GET", "/api/v1/companies/" + state.companyId + "/branches");
-    for (const branch of branches) {
-      const option = document.createElement("option");
-      option.value = branch.id;
-      option.textContent = branch.name;
-      if (branch.id === state.branchId) option.selected = true;
-      branchSelect.append(option);
-    }
-    branchSelect.onchange = () => {
-      state.branchId = branchSelect.value;
-      const chosen = branches.find((branch) => branch.id === state.branchId);
-      state.branchName = chosen ? chosen.name : state.branchName;
-      loadStaff();
-    };
+    screen("Personal", `<div id="staff"></div><form id="waiter" class="stack"><label>Rol<select name="role"><option value="waiter">Garz\u00f3n</option><option value="kitchen">Cocina</option></select></label><label>Usuario<input name="username" autocomplete="off" required></label><label>Contrase\u00f1a temporal<input name="password" type="password" minlength="12" required></label><button class="primary" type="submit">Crear</button></form><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName, branch: state.branchName });
     await loadStaff();
     document.querySelector("#waiter").onsubmit = async (event) => {
       event.preventDefault();
       const form = new FormData(event.target);
-      const branchId = form.get("branch_id");
       try {
         const user = await api("POST", "/api/v1/users", { username: form.get("username"), temporary_password: form.get("password") });
         await api("POST", "/api/v1/memberships", { user_id: user.id, company_id: state.companyId, role: "member" });
-        await api("POST", "/api/v1/assignments", { user_id: user.id, branch_id: branchId, role: form.get("role") });
-        state.branchId = branchId;
+        await api("POST", "/api/v1/assignments", { user_id: user.id, branch_id: state.branchId, role: form.get("role") });
         event.target.reset();
         await loadStaff();
       } catch (error) {
@@ -1165,11 +1155,17 @@ function setupScreen() {
     const staff = await api("GET", "/api/v1/branches/" + state.branchId + "/staff");
     const list = document.querySelector("#staff");
     list.replaceChildren();
+    if (staff.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = "Todavía no hay personal en esta sucursal.";
+      list.append(empty);
+    }
     for (const person of staff) {
       const row = document.createElement("p");
       row.className = "row";
       const label = document.createElement("span");
-      label.textContent = person.username + " \u00b7 " + person.role;
+      label.textContent = person.username + " \u00b7 " + (ROLE_LABELS[person.role] || person.role);
       const cut = document.createElement("button");
       cut.type = "button";
       cut.textContent = "Cortar acceso";

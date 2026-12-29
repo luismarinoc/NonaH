@@ -2807,3 +2807,41 @@ async fn drinks_are_settled_on_add_and_close_without_a_send_and_count_in_the_day
     assert_eq!(day["bill_count"], 1);
     assert!(day["lines"].as_array().unwrap().iter().any(|line| line["name"] == "Tea" && line["quantity"] == 3));
 }
+
+#[tokio::test]
+async fn the_company_menu_is_read_and_priced_without_naming_a_branch() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let other_company = company(&app, &admin, "E02").await;
+    let company = company(&app, &admin, "E01").await;
+    let menu = format!("/api/v1/companies/{company}/products");
+    let prices = format!("/api/v1/companies/{company}/prices");
+
+    // A company without branches can already prepare its menu.
+    let (_, burger) = call(&app, "POST", &menu, Some(&admin), Some(json!({"name": "Hamburguesa"}))).await;
+    let (_, alien) = call(&app, "POST", &format!("/api/v1/companies/{other_company}/products"), Some(&admin), Some(json!({"name": "Ajeno"}))).await;
+    let (status, body) = call(&app, "POST", &prices, Some(&admin), Some(json!({"product_id": burger["id"], "amount": 3500}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body, json!({"product_id": burger["id"], "amount": 3500}));
+
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let (status, listed) = call(&app, "GET", &menu, Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed[0]["amount"], json!(3500));
+    let (_, by_branch) = call(&app, "GET", &format!("/api/v1/branches/{branch}/products"), Some(&admin), None).await;
+    assert_eq!(listed, by_branch);
+
+    let (status, _) = call(&app, "POST", &prices, Some(&admin), Some(json!({"product_id": burger["id"], "amount": -1}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = call(&app, "POST", &prices, Some(&admin), Some(json!({"product_id": alien["id"], "amount": 10}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let (status, _) = call(&app, "GET", &menu, Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(&app, "POST", &prices, Some(&waiter), Some(json!({"product_id": burger["id"], "amount": 1}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, after) = call(&app, "GET", &menu, Some(&admin), None).await;
+    assert_eq!(after, listed);
+}

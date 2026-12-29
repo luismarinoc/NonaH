@@ -116,7 +116,8 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/me/active-branch", post(activate_branch))
         .route("/api/v1/cash-sessions/open", post(open_cash))
         .route("/api/v1/operations/ping", post(ping))
-        .route("/api/v1/companies/{id}/products", post(create_product))
+        .route("/api/v1/companies/{id}/products", get(company_products).post(create_product))
+        .route("/api/v1/companies/{id}/prices", post(set_company_price))
         .route("/api/v1/companies/{id}/categories", get(list_categories).post(create_category))
         .route("/api/v1/categories/{id}", post(rename_category))
         .route("/api/v1/categories/{id}/delete", post(delete_category))
@@ -2252,6 +2253,26 @@ async fn branch_products(
     let Ok(Some((company_id,))) = branch else {
         return not_found();
     };
+    menu_rows(&state, company_id).await
+}
+
+/// The menu as the administrator keeps it: one for the whole company, so it
+/// can be prepared before the first branch exists.
+async fn company_products(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(company_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    menu_rows(&state, company_id).await
+}
+
+async fn menu_rows(state: &AppState, company_id: Uuid) -> Response {
     let rows = sqlx::query_as::<_, CatalogItem>(
         "SELECT p.id, p.name, COALESCE(p.price, 0) AS amount, p.category, p.category_sort, p.removables, p.choices,
                 p.description, p.ingredients, (p.price IS NOT NULL) AS priced
@@ -2327,7 +2348,28 @@ async fn set_price(
     let Ok(Some((company_id,))) = branch else {
         return not_found();
     };
-    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await {
+    // One price for every branch of the company: the branch in the path only
+    // decides which company may be changed.
+    save_price(&state, &actor, company_id, &body).await
+}
+
+async fn set_company_price(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<PriceBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if body.amount < 0 {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_AMOUNT", "Amount must be zero or more");
+    }
+    save_price(&state, &actor, company_id, &body).await
+}
+
+async fn save_price(state: &AppState, actor: &Actor, company_id: Uuid, body: &PriceBody) -> Response {
+    if !actor.is_platform_admin && !company_admin(state, actor.user_id, company_id).await {
         return forbidden();
     }
     let product = sqlx::query_scalar::<_, bool>(
@@ -2341,8 +2383,6 @@ async fn set_price(
     if !product {
         return not_found();
     }
-    // One price for every branch of the company: the branch in the path only
-    // decides which company may be changed.
     let saved = sqlx::query("UPDATE products SET price = $3 WHERE id = $1 AND company_id = $2")
         .bind(body.product_id)
         .bind(company_id)
