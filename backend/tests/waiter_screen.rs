@@ -1139,6 +1139,17 @@ fn branches_are_renamed_and_created_in_their_own_maintenance_screen() {
 }
 
 #[test]
+fn the_movements_name_and_ask_for_the_chosen_day() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("\"/events?date=\" + encodeURIComponent(shown)"));
+    assert!(script.contains("\"Movimientos \" + dayName"));
+    assert!(!script.contains("\"Movimientos de hoy\""));
+    // Sending to the kitchen reads in Spanish, like every other movement.
+    assert!(script.contains("\"bill.send\": \"Envió a cocina\""));
+    assert_eq!(script.matches("eventDetail(event)").count(), 2, "day list and table history");
+}
+
+#[test]
 fn the_rename_button_always_answers() {
     let script = include_str!("../static/app.js");
     // Never switched off: with the name untouched it takes the person to the field.

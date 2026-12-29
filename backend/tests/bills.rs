@@ -2965,3 +2965,47 @@ async fn open_bills_in(branch: &str) -> i64 {
         .await
         .unwrap()
 }
+
+#[tokio::test]
+async fn the_movements_follow_the_chosen_day() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let home = branch(&app, &admin, &company, "S01").await;
+    let item = product(&app, &admin, &company, &home, "Item", 100).await;
+    let waiter = waiter(&app, &admin, &company, &home, "ana").await;
+    let old = open_with_line(&app, &waiter, &item, "Mesa vieja").await;
+    let pool = test_pool().await;
+    sqlx::query("UPDATE audit_events SET created_at = created_at - interval '1 day' WHERE object_id = $1::uuid")
+        .bind(&old)
+        .execute(&pool)
+        .await
+        .unwrap();
+    open_with_line(&app, &waiter, &item, "Mesa nueva").await;
+    let days: (String, String) = sqlx::query_as(
+        "SELECT to_char((now() AT TIME ZONE timezone)::date, 'YYYY-MM-DD'),
+                to_char((now() AT TIME ZONE timezone)::date - 1, 'YYYY-MM-DD')
+         FROM branches WHERE id = $1::uuid",
+    )
+    .bind(&home)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let events = format!("/api/v1/branches/{home}/events");
+    for (query, table) in [
+        (String::new(), "Mesa nueva"),
+        (format!("?date={}", days.0), "Mesa nueva"),
+        (format!("?date={}", days.1), "Mesa vieja"),
+        (format!("?date={}&waiter=ana", days.1), "Mesa vieja"),
+    ] {
+        let (status, body) = call(&app, "GET", &format!("{events}{query}"), Some(&admin), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let rows = body.as_array().unwrap();
+        assert!(!rows.is_empty(), "{query}");
+        assert!(rows.iter().all(|row| row["table_label"] == table), "{query}: {body}");
+    }
+    let (status, body) = call(&app, "GET", &format!("{events}?date=ayer"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}

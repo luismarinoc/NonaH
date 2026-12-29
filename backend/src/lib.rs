@@ -3540,6 +3540,7 @@ async fn bill_total(state: &AppState, bill_id: Uuid) -> i64 {
 #[derive(Deserialize)]
 struct EventsQuery {
     waiter: Option<String>,
+    date: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -3563,6 +3564,10 @@ async fn branch_events(
     if !actor.is_platform_admin {
         return forbidden();
     }
+    let requested = match summary_date(&state, query.date.as_deref()).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
     let waiter = query
         .waiter
         .as_deref()
@@ -3576,13 +3581,14 @@ async fn branch_events(
          JOIN users u ON u.id = e.actor_user_id
          LEFT JOIN bills b ON b.id = e.object_id
          WHERE e.branch_id = $1 AND e.object_type = 'bill'
-           AND (e.created_at AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date
+           AND (e.created_at AT TIME ZONE br.timezone)::date = COALESCE($3::date, (now() AT TIME ZONE br.timezone)::date)
            AND ($2::text IS NULL OR u.username = $2)
          ORDER BY e.created_at DESC
          LIMIT 500",
     )
     .bind(branch_id)
     .bind(waiter)
+    .bind(requested.as_deref())
     .fetch_all(&state.pool)
     .await;
     let Ok(rows) = rows else {

@@ -17,6 +17,7 @@ function serviceLabel(service) {
 const ACTION_LABELS = {
   "bill.open": "Abrió mesa",
   "bill.line_add": "Agregó",
+  "bill.send": "Envió a cocina",
   "bill.line_remove": "Sacó",
   "bill.line_quantity": "Cambió cantidad",
   "bill.line_note": "Corrigió",
@@ -25,6 +26,14 @@ const ACTION_LABELS = {
   "bill.cancel": "Anuló",
   "bill.reopen": "Reabrió",
   "bill.operation": "Agregó Nº",
+};
+
+// The record keeps "Round 2 · 3 lines"; people read it in Spanish.
+const eventDetail = (event) => {
+  const sent = event.action === "bill.send" && /^Round (\d+) · (\d+) lines$/.exec(event.detail || "");
+  if (!sent) return event.detail || "";
+  const products = sent[2] + (sent[2] === "1" ? " producto" : " productos");
+  return sent[1] === "1" ? products : sent[1] + "ª vuelta · " + products;
 };
 
 async function api(method, path, body) {
@@ -1608,7 +1617,7 @@ function setupScreen() {
                 el("span", "history-at", event.at),
                 el("strong", "", event.user),
                 el("span", "", ACTION_LABELS[event.action] || event.action),
-                el("span", "history-detail", event.detail || ""),
+                el("span", "history-detail", eventDetail(event)),
               );
               historyBox.append(row);
             }
@@ -1690,12 +1699,13 @@ function setupScreen() {
 
     const moves = el("section", "now-group");
     const movesHead = el("div", "now-head");
-    movesHead.append(el("h2", "", "Movimientos de hoy"), el("span", "kpi-hint", "lo más nuevo arriba"));
+    const dayName = isToday ? "de hoy" : (shown === shiftDay(today, -1) ? "de ayer" : "del " + dayLabel(shown));
+    movesHead.append(el("h2", "", "Movimientos " + dayName), el("span", "kpi-hint", "lo más nuevo arriba"));
     moves.append(movesHead);
     box.append(moves);
     let events = [];
     try {
-      events = await api("GET", "/api/v1/branches/" + state.branchId + "/events");
+      events = await api("GET", "/api/v1/branches/" + state.branchId + "/events?date=" + encodeURIComponent(shown));
     } catch (error) {
       moves.append(el("p", "error", error.message));
       return;
@@ -1717,16 +1727,16 @@ function setupScreen() {
         filters.append(chip);
       }
       list.replaceChildren();
-      const shown = events.filter((event) => !chosen || event.waiter === chosen);
-      if (shown.length === 0) list.append(el("p", "empty", "Todavía no hay movimientos hoy."));
-      for (const event of shown) {
+      const visible = events.filter((event) => !chosen || event.waiter === chosen);
+      if (visible.length === 0) list.append(el("p", "empty", isToday ? "Todavía no hay movimientos hoy." : "Ese día no hubo movimientos."));
+      for (const event of visible) {
         const row = el("p", "move " + event.action.replace("bill.", ""));
         row.append(
           el("span", "move-time", (event.at || "").slice(0, 5)),
           el("strong", "move-who", event.waiter),
           el("span", "move-what", labels[event.action] || event.action),
           el("span", "move-table", event.table_label || "Sin mesa"),
-          el("span", "move-detail", event.detail || ""),
+          el("span", "move-detail", eventDetail(event)),
         );
         list.append(row);
       }
