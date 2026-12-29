@@ -1844,15 +1844,13 @@ async fn branch_products(
         return not_found();
     };
     let rows = sqlx::query_as::<_, CatalogItem>(
-        "SELECT p.id, p.name, COALESCE(bp.amount, 0) AS amount, p.category, p.category_sort, p.removables, p.choices,
-                p.description, p.ingredients
+        "SELECT p.id, p.name, COALESCE(p.price, 0) AS amount, p.category, p.category_sort, p.removables, p.choices,
+                p.description, p.ingredients, (p.price IS NOT NULL) AS priced
          FROM products p
-         LEFT JOIN branch_prices bp ON bp.product_id = p.id AND bp.branch_id = $2
          WHERE p.company_id = $1 AND p.status = 'active'
          ORDER BY p.category_sort, p.name",
     )
     .bind(company_id)
-    .bind(branch_id)
     .fetch_all(&state.pool)
     .await;
     let Ok(rows) = rows else {
@@ -1865,7 +1863,8 @@ async fn branch_products(
         "category": item.category,
         "description": item.description,
         "ingredients": split_sheet_list(&item.ingredients),
-        "removables": split_sheet_list(&item.removables)
+        "removables": split_sheet_list(&item.removables),
+        "priced": item.priced
     })).collect::<Vec<_>>()))
     .into_response()
 }
@@ -1933,17 +1932,14 @@ async fn set_price(
     if !product {
         return not_found();
     }
-    let saved = sqlx::query(
-        "INSERT INTO branch_prices (product_id, branch_id, company_id, amount)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (product_id, branch_id) DO UPDATE SET amount = EXCLUDED.amount",
-    )
-    .bind(body.product_id)
-    .bind(branch_id)
-    .bind(company_id)
-    .bind(body.amount)
-    .execute(&state.pool)
-    .await;
+    // One price for every branch of the company: the branch in the path only
+    // decides which company may be changed.
+    let saved = sqlx::query("UPDATE products SET price = $3 WHERE id = $1 AND company_id = $2")
+        .bind(body.product_id)
+        .bind(company_id)
+        .bind(body.amount)
+        .execute(&state.pool)
+        .await;
     if saved.is_err() {
         return internal();
     }
@@ -2036,15 +2032,12 @@ async fn add_line(
         return error_response(StatusCode::CONFLICT, "BILL_CLOSED", "Bill is not open");
     }
     let price = sqlx::query_as::<_, (String, i32)>(
-        "SELECT p.name, bp.amount
+        "SELECT p.name, p.price
          FROM products p
-         JOIN branch_prices bp ON bp.product_id = p.id
-         WHERE p.id = $1 AND p.company_id = $2 AND p.status = 'active'
-           AND bp.branch_id = $3 AND bp.company_id = $2",
+         WHERE p.id = $1 AND p.company_id = $2 AND p.status = 'active' AND p.price IS NOT NULL",
     )
     .bind(body.product_id)
     .bind(company_id)
-    .bind(branch_id)
     .fetch_optional(&state.pool)
     .await;
     let Ok(Some((name, unit_amount))) = price else {
@@ -3126,19 +3119,17 @@ async fn catalog(State(state): State<AppState>, headers: HeaderMap) -> Response 
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
-    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+    let Some((company_id, _branch)) = live_context(&state, &actor).await else {
         return revoked();
     };
     let rows = sqlx::query_as::<_, CatalogItem>(
-        "SELECT p.id, p.name, bp.amount, p.category, p.category_sort, p.removables, p.choices,
-                p.description, p.ingredients
+        "SELECT p.id, p.name, p.price AS amount, p.category, p.category_sort, p.removables, p.choices,
+                p.description, p.ingredients, true AS priced
          FROM products p
-         JOIN branch_prices bp ON bp.product_id = p.id AND bp.branch_id = $2
-         WHERE p.company_id = $1 AND p.status = 'active'
+         WHERE p.company_id = $1 AND p.status = 'active' AND p.price IS NOT NULL
          ORDER BY p.category_sort, p.name",
     )
     .bind(company_id)
-    .bind(branch_id)
     .fetch_all(&state.pool)
     .await;
     let Ok(rows) = rows else {
@@ -3169,6 +3160,7 @@ struct CatalogItem {
     choices: String,
     description: String,
     ingredients: String,
+    priced: bool,
 }
 
 async fn open_bills(State(state): State<AppState>, headers: HeaderMap) -> Response {

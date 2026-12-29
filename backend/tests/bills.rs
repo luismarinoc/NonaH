@@ -1989,3 +1989,41 @@ async fn the_admin_edits_branch_data_and_a_bad_edit_changes_nothing() {
     let untouched = list.as_array().unwrap().iter().find(|row| row["id"] == other.as_str()).unwrap().clone();
     assert_eq!(untouched["code"], "S02");
 }
+
+#[tokio::test]
+async fn one_menu_and_one_price_serve_every_branch_of_the_company() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let other_company = company(&app, &admin, "E02").await;
+    let company = company(&app, &admin, "E01").await;
+    let foreign = branch(&app, &admin, &other_company, "S09").await;
+    let south = branch(&app, &admin, &company, "S02").await;
+    let north = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &north, "Hamburguesa", 3500).await;
+    let (_, unpriced) = call(&app, "POST", &format!("/api/v1/companies/{company}/products"), Some(&admin), Some(json!({"name": "Sin precio"}))).await;
+    let _alien = product(&app, &admin, &other_company, &foreign, "Ajeno", 9000).await;
+    let near = waiter(&app, &admin, &company, &north, "norte").await;
+    let far = waiter(&app, &admin, &company, &south, "sur").await;
+
+    let (_, catalog) = call(&app, "GET", "/api/v1/catalog", Some(&far), None).await;
+    let names: Vec<&str> = catalog.as_array().unwrap().iter().map(|item| item["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["Hamburguesa"], "{catalog}");
+    assert_eq!(catalog[0]["amount"], json!(3500));
+    let bill = open_with_line(&app, &far, &burger, "Mesa 1").await;
+    let (_, body) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&far), None).await;
+    assert_eq!(body["total"], json!(3500));
+
+    let (changed, _) = call(&app, "POST", &format!("/api/v1/branches/{south}/prices"), Some(&admin), Some(json!({"product_id": burger, "amount": 4000}))).await;
+    assert_eq!(changed, StatusCode::CREATED);
+    for cookie in [&near, &far] {
+        let (_, catalog) = call(&app, "GET", "/api/v1/catalog", Some(cookie), None).await;
+        assert_eq!(catalog[0]["amount"], json!(4000), "{catalog}");
+    }
+    let (_, listed) = call(&app, "GET", &format!("/api/v1/branches/{north}/products"), Some(&admin), None).await;
+    let row = listed.as_array().unwrap().iter().find(|item| item["id"] == unpriced["id"]).unwrap().clone();
+    assert_eq!(row["priced"], json!(false));
+    let row = listed.as_array().unwrap().iter().find(|item| item["id"] == burger.as_str()).unwrap().clone();
+    assert_eq!(row["amount"], json!(4000));
+    assert_eq!(row["priced"], json!(true));
+}

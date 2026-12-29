@@ -526,6 +526,7 @@ function setupScreen() {
         <section class="menu-list" id="priced" aria-label="Productos por familia"></section>
         <form id="product" class="sheet" autocomplete="off">
           <h2 id="sheet-title">Nuevo producto</h2>
+          <p class="hint">Un solo menú para toda la empresa: el producto y su precio aparecen en todas las sucursales.</p>
           <label>Familia<input name="category" list="families" maxlength="40" placeholder="Ej. Hamburguesas"></label>
           <datalist id="families"></datalist>
           <label>Nombre<input name="name" maxlength="80" required></label>
@@ -703,7 +704,8 @@ function setupScreen() {
         const meta = document.createElement("small");
         const count = (item.ingredients || []).length;
         const removable = (item.removables || []).length;
-        meta.textContent = money(item.amount) + (count ? " · " + count + (count === 1 ? " ingrediente" : " ingredientes") + " · " + removable + (removable === 1 ? " se puede quitar" : " se pueden quitar") : " · sin ingredientes");
+        if (item.priced === false) row.classList.add("unpriced");
+        meta.textContent = (item.priced === false ? "Sin precio: el garzón no lo ve" : money(item.amount)) + (count ? " · " + count + (count === 1 ? " ingrediente" : " ingredientes") + " · " + removable + (removable === 1 ? " se puede quitar" : " se pueden quitar") : " · sin ingredientes");
         info.append(name, meta);
         if (item.description) {
           const description = document.createElement("p");
@@ -1510,6 +1512,14 @@ async function floor() {
   }
   renderCategories();
   renderProducts();
+  if (catalog.length === 0) {
+    const notice = "Todavía no hay carta con precios. Pedile al administrador que cargue los productos.";
+    document.querySelector("#menu-hint").textContent = notice;
+    const empty = document.createElement("p");
+    empty.className = "empty menu-empty";
+    empty.textContent = notice;
+    document.querySelector("#products").replaceChildren(empty);
+  }
   function renderBill() {
     const lines = document.querySelector("#lines");
     lines.replaceChildren();
