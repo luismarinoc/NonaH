@@ -65,4 +65,18 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
 
 - T9 [S6, S7] worker — freeze the exemption on the line and make a raise mean the total, not an increment. RED kitchen 16/20 (four failures: repeated raise overcharged, draft-first reduction overcharged, moving food into Bebidas hid its sent work, moving a drink out exposed its settled line). GREEN focused kitchen 20/20 and bills 49/49; full `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1`: bills 49/49, identity 13/13, kitchen 20/20, waiter_screen 21/21. Corrected `raising_a_sent_line_twice_merges_into_one_draft` because its expected three draft units encoded the overcharge; it now asserts two draft units and four total. `KITCHEN_EXEMPT_CATEGORY` is used only in the `add_line` product-category query. Commit: 981f7fc
 - L12. Parent review of T9 found that the screen sent one row's count while the server now reads the product total: with 2 sent and 2 draft, "+" on the sent row asked for 3 and removed a unit. The bill now reports `needs_kitchen` per line and the quantity controls show and send the product total. L11 overstated the old defect: tapping "+" added one unit correctly; the overcharge needed a typed quantity, or a repeated request, on a sent line that already had a draft.
+## Fourth round of requirements (2026-12-29)
+
+- S8. "Como administrador, obviamente puedo ver cómo está trabajando la sucursal, pero también quiero poder cambiarme a una cocina y ver cómo está trabajando."
+  Check: the branch menu has "Cocina", the kitchen screen lets the admin switch branch, and it is read only: marking ready and dismissing notices stay with the cook.
+- S9. "si el usuario entra a la raíz de la URL, pero es el usuario de cocina, que se vaya a la página de cocina. Si el usuario es administrador, que se vaya a la página de administración. Si el usuario es gasón, que se vaya a pedirle que sucursal le."
+  Check: `/` sends each user to their screen after login. A waiter picks the branch on entering; a reload during the shift keeps the chosen one.
+
+## Tasks, fourth round
+
+- T10 [S4, S7] parent — withdrawing cooked units leaves no notice, and unfinished units are withdrawn before cooked ones. RED: the uncooked second round stayed and the cooked unit went first.
+- T11 [S8] parent — `GET /api/v1/kitchen/lines` and `/voids` accept `branch_id` from the platform admin only. RED: 403 instead of 200.
+- T12 [S9] parent — the root routes by role; the kitchen screen resolves the session first. RED: missing in the served scripts.
+
+- L14. Independent verification of T9 found that lowering a line the cook had marked ready still wrote an ANULADO. Decision: the rule of L7.3 applies to every withdrawal, only unfinished work is announced. `removed_sent_units_become_branch_scoped_dismissible_kitchen_notices` encoded the old behavior by marking the line ready first, so it changed. Correcting the note of a cooked line still announces it, because that dish has to be made again. Not a defect: a drink taken in two rounds is two rows, each with its own quantity on screen and in the server; the product total only applies to kitchen lines.
 - L13. Live check in the browser against a scratch database (2026-12-29): a drink-only table shows no send button; sent 2 plus two "+" gives 2 sent, 2 draft, $10.000; lowering to 1 drops the drafts first and leaves one ANULADO unit; the kitchen shows both rounds in columns and no drink. The send button is now hidden instead of dimmed (S6), commit f99c82f.

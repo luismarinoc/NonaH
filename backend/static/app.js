@@ -145,12 +145,21 @@ function showOk(message) {
   node.textContent = message;
 }
 
+// Someone who cooks in the branch they are in belongs on the kitchen screen.
+// Before choosing a branch that is only certain when every branch says so.
+function kitchenUser(me, branches) {
+  const here = me.context ? branches.filter((branch) => branch.branch_id === me.context.branch_id) : branches;
+  return here.length > 0 && here.every((branch) => branch.role === "kitchen");
+}
+
 async function start() {
   try {
     const me = await api("GET", "/api/v1/me");
     if (me.must_change_password) return passwordScreen();
-    if (me.is_platform_admin && !me.context) return setupScreen();
-    if (!me.context) return branchScreen();
+    if (me.is_platform_admin) return setupScreen();
+    const branches = await api("GET", "/api/v1/me/branches");
+    if (kitchenUser(me, branches)) return location.replace("/kitchen.html");
+    if (!me.context) return branchScreen(branches);
     return floor(me);
   } catch {
     loginScreen();
@@ -529,6 +538,7 @@ function setupScreen() {
       ["Carta", () => menuScreen()],
       ["Personal", () => staffScreen()],
       ["Ahora en el local", () => dayScreen()],
+      ["Cocina", () => location.assign("/kitchen.html?branch=" + encodeURIComponent(state.branchId))],
       ["Ventas por período", () => periodScreen()],
       ["Datos de la sucursal", () => branchDataScreen()],
     ]) {
@@ -1467,8 +1477,7 @@ function setupScreen() {
   }
 }
 
-async function branchScreen() {
-  const branches = await api("GET", "/api/v1/me/branches");
+function branchScreen(branches) {
   screen("Sucursal", `<div class="stack" id="branches"></div>`, {
     back: async () => {
       await api("POST", "/api/v1/auth/logout", {});

@@ -1000,3 +1000,26 @@ fn the_send_button_is_absent_when_nothing_waits_for_the_kitchen() {
     let styles = include_str!("../static/app.css");
     assert!(styles.contains("#send[hidden]"));
 }
+
+#[test]
+fn the_root_sends_each_user_to_their_own_screen() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("if (me.is_platform_admin) return setupScreen();"));
+    assert!(script.contains("if (kitchenUser(me, branches)) return location.replace(\"/kitchen.html\");"));
+    assert!(script.contains("if (!me.context) return branchScreen(branches);"));
+    // The cook arrives without a branch, so the kitchen screen resolves the
+    // session before it asks for the work.
+    let kitchen = include_str!("../static/kitchen.js");
+    assert!(kitchen.contains("\nenterSession();\n"));
+}
+
+#[test]
+fn the_admin_opens_the_kitchen_from_the_branch_menu_and_only_watches() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("[\"Cocina\", () => location.assign(\"/kitchen.html?branch=\" + encodeURIComponent(state.branchId))]"));
+    let kitchen = include_str!("../static/kitchen.js");
+    assert!(kitchen.contains("\"/api/v1/kitchen/lines\" + scope"));
+    assert!(kitchen.contains("\"/api/v1/kitchen/voids\" + scope"));
+    assert!(kitchen.contains("if (!watching) card.append(dismiss);"));
+    assert!(kitchen.contains("if (!watching) row.append(done);"));
+}

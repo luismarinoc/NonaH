@@ -3,7 +3,12 @@ const linesNode = document.querySelector("#lines");
 
 // What the screen is showing. The ten second refresh must never rebuild a form
 // the cook is typing into: replacing those nodes wipes the fields mid word.
-let mode = "lines";
+let mode = "starting";
+
+// The admin watches one branch at a time and never works the queue, so the
+// branch travels in the address and the action buttons are left out.
+let watching = false;
+let scope = "";
 
 async function api(method, path, body) {
   const response = await fetch(path, {
@@ -52,6 +57,7 @@ function loginForm() {
     }
   };
   linesNode.append(form);
+  document.querySelector("#watch").hidden = true;
   statusNode.textContent = "Inicia sesión con el usuario de cocina.";
 }
 
@@ -90,11 +96,68 @@ function passwordForm() {
 }
 
 async function enterSession() {
-  const me = await api("GET", "/api/v1/me");
+  let me;
+  try {
+    me = await api("GET", "/api/v1/me");
+  } catch (error) {
+    if (error.status === 401) loginForm();
+    else statusNode.textContent = error.message;
+    return;
+  }
   if (me.must_change_password) {
     passwordForm();
     return;
   }
+  try {
+    if (me.is_platform_admin) await watchBranches();
+    else await chooseBranch(me);
+  } catch (error) {
+    statusNode.textContent = error.message;
+  }
+}
+
+async function watchBranches() {
+  const places = [];
+  for (const company of await api("GET", "/api/v1/companies")) {
+    for (const branch of await api("GET", "/api/v1/companies/" + company.id + "/branches")) {
+      places.push({ id: branch.id, name: company.name + " · " + branch.name });
+    }
+  }
+  const picker = document.querySelector("#watch-branch");
+  picker.replaceChildren();
+  for (const place of places) {
+    const option = document.createElement("option");
+    option.value = place.id;
+    option.textContent = place.name;
+    picker.append(option);
+  }
+  document.querySelector("#watch").hidden = false;
+  document.querySelector("#logout").hidden = true;
+  watching = true;
+  if (places.length === 0) {
+    statusNode.textContent = "Todavía no hay sucursales.";
+    return;
+  }
+  const asked = new URLSearchParams(location.search).get("branch");
+  picker.value = places.some((place) => place.id === asked) ? asked : places[0].id;
+  const show = () => {
+    scope = "?branch_id=" + encodeURIComponent(picker.value);
+    history.replaceState(null, "", "?branch=" + encodeURIComponent(picker.value));
+    mode = "lines";
+    linesNode.replaceChildren();
+    statusNode.textContent = "Cargando comandas…";
+    refresh();
+  };
+  picker.onchange = show;
+  show();
+}
+
+async function chooseBranch(me) {
+  // A cook may enter where the admin's session ended.
+  watching = false;
+  scope = "";
+  document.querySelector("#watch").hidden = true;
+  document.querySelector("#logout").hidden = false;
   if (!me.context) {
     const branches = await api("GET", "/api/v1/me/branches");
     if (branches.length === 1) {
@@ -122,10 +185,15 @@ async function enterSession() {
 }
 
 async function refresh() {
+  // The first load can fail on a bad connection; keep trying to enter.
+  if (mode === "starting") return enterSession();
   // A form owns the screen until the cook submits it.
   if (mode !== "lines") return;
+  // The admin can change branch while an answer is on its way. A late answer
+  // for the previous branch must not be drawn under the new name.
+  const asked = scope;
   try {
-    const response = await fetch("/api/v1/kitchen/lines", {
+    const response = await fetch("/api/v1/kitchen/lines" + scope, {
       credentials: "include",
       headers: { "X-Nonah-Request": "1" },
     });
@@ -142,7 +210,7 @@ async function refresh() {
     }
     if (!response.ok) throw new Error("No se pueden consultar las comandas.");
     const lines = await response.json();
-    const voidResponse = await fetch("/api/v1/kitchen/voids", {
+    const voidResponse = await fetch("/api/v1/kitchen/voids" + scope, {
       credentials: "include",
       headers: { "X-Nonah-Request": "1" },
     });
@@ -152,6 +220,7 @@ async function refresh() {
     }
     if (!voidResponse.ok) throw new Error("No se pueden consultar las anulaciones.");
     const voids = await voidResponse.json();
+    if (asked !== scope || mode !== "lines") return;
     linesNode.replaceChildren();
     for (const notice of voids) {
       const card = document.createElement("li");
@@ -179,7 +248,8 @@ async function refresh() {
           statusNode.textContent = error.message;
         }
       };
-      card.append(label, table, item, ago, dismiss);
+      card.append(label, table, item, ago);
+      if (!watching) card.append(dismiss);
       linesNode.append(card);
     }
     const groups = new Map();
@@ -241,7 +311,8 @@ async function refresh() {
         });
         refresh();
       };
-      row.append(item, done);
+      row.append(item);
+      if (!watching) row.append(done);
       group.querySelector(".comanda-lines").append(row);
     }
     // The count is read at a glance from across the kitchen, so it has to say
@@ -265,5 +336,5 @@ document.querySelector("#logout").onclick = async () => {
   }
   loginForm();
 };
-refresh();
+enterSession();
 setInterval(refresh, 10000);

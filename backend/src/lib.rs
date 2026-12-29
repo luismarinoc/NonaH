@@ -2448,11 +2448,13 @@ async fn remove_line(
         return not_found();
     }
     let target = sqlx::query_as::<_, (Uuid, i32, String, String, i32, bool)>(
-        // Prefer the draft; only the sent round needs a cancellation notice.
-        "SELECT bl.id, bl.quantity, bl.name, bl.note, bl.round, bl.sent_at IS NOT NULL AND bl.needs_kitchen
+        // Drafts first, then unfinished work, then cooked units. Only
+        // unfinished work needs a cancellation notice.
+        "SELECT bl.id, bl.quantity, bl.name, bl.note, bl.round,
+                bl.sent_at IS NOT NULL AND bl.needs_kitchen AND NOT bl.ready
          FROM bill_lines bl
          WHERE bl.bill_id = $1 AND bl.product_id = $2 AND bl.note = $3 AND bl.quantity > 0
-         ORDER BY (bl.sent_at IS NOT NULL), bl.round DESC, bl.unit_amount DESC, bl.id
+         ORDER BY (bl.sent_at IS NOT NULL), bl.ready, bl.round DESC, bl.unit_amount DESC, bl.id
          LIMIT 1 FOR UPDATE",
     )
     .bind(bill_id)
@@ -2460,7 +2462,7 @@ async fn remove_line(
     .bind(body.note.as_deref().unwrap_or("").trim())
     .fetch_optional(&mut *tx)
     .await;
-    let Ok(Some((line_id, quantity, name, note, round, sent))) = target else {
+    let Ok(Some((line_id, quantity, name, note, round, cooking))) = target else {
         return bill_summary(&state, bill_id, None).await;
     };
     let changed = if quantity == 1 {
@@ -2474,7 +2476,7 @@ async fn remove_line(
             .execute(&mut *tx)
             .await
     };
-    if changed.is_err() || (sent && record_kitchen_void(&mut tx, company_id, branch_id, bill_id, round, &name, 1, &note).await.is_err()) || tx.commit().await.is_err() {
+    if changed.is_err() || (cooking && record_kitchen_void(&mut tx, company_id, branch_id, bill_id, round, &name, 1, &note).await.is_err()) || tx.commit().await.is_err() {
         return internal();
     }
     let detail = line_detail(1, &name, body.note.as_deref().unwrap_or("").trim());
@@ -2597,8 +2599,9 @@ struct QuantityBody {
 
 const MAX_LINE_QUANTITY: i32 = 99;
 
-/// Sets the total for a product, price and note on kitchen lines, taking
-/// drafts first on reduction. Exempt lines take the given quantity in place.
+/// Sets the total for a product, price and note on kitchen lines. A reduction
+/// takes drafts first, then work the kitchen has not finished, with a notice,
+/// and cooked units last, with none: there is nothing left to stop. Exempt lines take the given quantity in place.
 async fn set_line_quantity(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2648,9 +2651,9 @@ async fn set_line_quantity(
         // The bill lock serializes all waiter edits. Include every round of
         // this kitchen key, but never a settled line from a different family.
         let rows = sqlx::query_as::<_, (Uuid, i32, i32, bool)>(
-            "SELECT id, quantity, round, sent_at IS NOT NULL FROM bill_lines
+            "SELECT id, quantity, round, sent_at IS NOT NULL AND NOT ready FROM bill_lines
              WHERE bill_id = $1 AND product_id = $2 AND unit_amount = $3 AND note = $4 AND needs_kitchen
-             ORDER BY (sent_at IS NOT NULL), (id <> $5), round DESC, id FOR UPDATE",
+             ORDER BY (sent_at IS NOT NULL), ready, (id <> $5), round DESC, id FOR UPDATE",
         )
         .bind(bill_id)
         .bind(product_id)
@@ -2668,7 +2671,7 @@ async fn set_line_quantity(
             }
         } else if i64::from(body.quantity) < total {
             let mut remaining = total - i64::from(body.quantity);
-            for (id, quantity, line_round, is_sent) in rows {
+            for (id, quantity, line_round, is_cooking) in rows {
                 if remaining == 0 { break; }
                 let withdrawn = remaining.min(i64::from(quantity)) as i32;
                 let changed = if withdrawn == quantity {
@@ -2677,7 +2680,7 @@ async fn set_line_quantity(
                     sqlx::query("UPDATE bill_lines SET quantity = quantity - $2 WHERE id = $1")
                         .bind(id).bind(withdrawn).execute(&mut *tx).await
                 };
-                if changed.is_err() || (is_sent && record_kitchen_void(&mut tx, company_id, branch_id, bill_id, line_round, &name, withdrawn, &note).await.is_err()) {
+                if changed.is_err() || (is_cooking && record_kitchen_void(&mut tx, company_id, branch_id, bill_id, line_round, &name, withdrawn, &note).await.is_err()) {
                     return internal();
                 }
                 remaining -= i64::from(withdrawn);
@@ -3739,16 +3742,14 @@ struct OpenBill {
     minutes_open: i32,
 }
 
-async fn kitchen_voids(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn kitchen_voids(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<BranchQuery>) -> Response {
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
-    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
-        return forbidden();
+    let (company_id, branch_id) = match kitchen_view_scope(&state, &actor, query.branch_id).await {
+        Ok(scope) => scope,
+        Err(response) => return response,
     };
-    if !kitchen_authorized(&state, actor.user_id, company_id, branch_id).await {
-        return forbidden();
-    }
     let rows = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, i32, String, i32, String, i32)>(
         // No read-side family filter: a notice is only ever written for work the
         // kitchen actually had. Matching products by name here would also break
@@ -3817,29 +3818,30 @@ async fn kitchen_authorized(state: &AppState, user_id: Uuid, company_id: Uuid, b
     .unwrap_or(false)
 }
 
-async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap) -> Response {
+/// Whose work a kitchen screen shows. The admin may watch any branch by naming
+/// it; everyone else sees only the branch they cook in. Marking work ready and
+/// dismissing notices do not go through here: those stay with the cook.
+async fn kitchen_view_scope(state: &AppState, actor: &Actor, requested: Option<Uuid>) -> Result<(Uuid, Uuid), Response> {
+    if actor.is_platform_admin && requested.is_some() {
+        return branch_scope(state, actor, requested).await;
+    }
+    let Some((company_id, branch_id)) = live_context(state, actor).await else {
+        return Err(forbidden());
+    };
+    if !kitchen_authorized(state, actor.user_id, company_id, branch_id).await {
+        return Err(forbidden());
+    }
+    Ok((company_id, branch_id))
+}
+
+async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<BranchQuery>) -> Response {
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
-    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
-        return forbidden();
+    let (company_id, branch_id) = match kitchen_view_scope(&state, &actor, query.branch_id).await {
+        Ok(scope) => scope,
+        Err(response) => return response,
     };
-    let authorized = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(
-            SELECT 1 FROM user_branches
-            WHERE user_id = $1 AND company_id = $2 AND branch_id = $3
-              AND role = 'kitchen' AND status = 'active'
-         )",
-    )
-    .bind(actor.user_id)
-    .bind(company_id)
-    .bind(branch_id)
-    .fetch_one(&state.pool)
-    .await
-    .unwrap_or(false);
-    if !authorized {
-        return forbidden();
-    }
     let rows = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, String, i32, String, String, i32, i32)>(
         "SELECT bl.id, b.id, b.table_label, bl.name, bl.quantity, bl.note, b.service, bl.round,
                 GREATEST(0, floor(extract(epoch FROM (now() - bl.sent_at)) / 60))::integer

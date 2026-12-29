@@ -294,13 +294,11 @@ async fn removed_sent_units_become_branch_scoped_dismissible_kitchen_notices() {
     assert_eq!(status, StatusCode::OK);
     let (_, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
     let ready = format!("/api/v1/kitchen/lines/{}/ready", lines[0]["id"].as_str().unwrap());
-    let (status, _, _) = call(&app, "POST", &ready, Some(&cook), None).await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, repeated_ready, _) = call(&app, "POST", &ready, Some(&cook), None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{repeated_ready}");
     let (status, reduced, _) = call(&app, "POST", &remove, Some(&waiter), Some(json!({"product_id": product}))).await;
     assert_eq!(status, StatusCode::OK, "{reduced}");
     assert_eq!(reduced["total"], 0);
+    let (status, late_ready, _) = call(&app, "POST", &ready, Some(&cook), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{late_ready}");
     let (status, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
     assert_eq!(status, StatusCode::OK, "{notices}");
     let notices = notices.as_array().unwrap();
@@ -329,8 +327,8 @@ async fn removed_sent_units_become_branch_scoped_dismissible_kitchen_notices() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body, _) = call(&app, "POST", &dismiss, Some(&cook), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
-    assert_eq!(body["error"]["code"], repeated_ready["error"]["code"]);
-    assert_eq!(body["error"]["message"], repeated_ready["error"]["message"]);
+    assert_eq!(body["error"]["code"], late_ready["error"]["code"]);
+    assert_eq!(body["error"]["message"], late_ready["error"]["message"]);
     let (_, after, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
     assert_eq!(after, json!([]));
 }
@@ -895,4 +893,94 @@ async fn lowering_a_sent_line_uses_the_draft_before_notifying_the_kitchen() {
     assert_eq!(status, StatusCode::OK, "{notices}");
     assert_eq!(notices.as_array().unwrap().len(), 2);
     assert!(notices.as_array().unwrap().iter().all(|notice| notice["quantity"] == 1));
+}
+
+#[tokio::test]
+async fn withdrawing_cooked_units_leaves_no_notice_and_uncooked_ones_go_first() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    // add_bill leaves a draft line of two units.
+    let id = add_bill(&app, &admin, &waiter, &company, &branch, "Soup", "Mesa 1").await;
+    let bill_uri = format!("/api/v1/bills/{id}");
+    let (_, current, _) = call(&app, "GET", &bill_uri, Some(&waiter), None).await;
+    let cooked = current["lines"][0]["id"].as_str().unwrap().to_string();
+    let product = current["lines"][0]["product_id"].clone();
+    let (status, _, _) = call(&app, "POST", &format!("{bill_uri}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/kitchen/lines/{cooked}/ready"), Some(&cook), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/kitchen/lines/{cooked}/ready"), Some(&cook), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "ready is marked once");
+    // A second round of one unit reaches the kitchen and is not cooked yet.
+    let quantity = format!("{bill_uri}/lines/{cooked}/quantity");
+    let (status, body, _) = call(&app, "POST", &quantity, Some(&waiter), Some(json!({"quantity": 3}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, _) = call(&app, "POST", &format!("{bill_uri}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Lowering to two withdraws the uncooked unit, with its notice.
+    let (status, body, _) = call(&app, "POST", &quantity, Some(&waiter), Some(json!({"quantity": 2}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let lines = body["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "{body}");
+    assert_eq!(lines[0]["id"], cooked.as_str());
+    let (_, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(notices.as_array().unwrap().len(), 1, "{notices}");
+    assert_eq!(notices[0]["quantity"], 1);
+    assert_eq!(notices[0]["round"], 2);
+
+    // What is already cooked cannot be stopped, so neither way of removing it
+    // tells the kitchen anything.
+    let (status, body, _) = call(&app, "POST", &quantity, Some(&waiter), Some(json!({"quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body, _) = call(&app, "POST", &format!("{bill_uri}/lines/remove"), Some(&waiter), Some(json!({"product_id": product}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["total"], 0);
+    let (_, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(notices.as_array().unwrap().len(), 1, "{notices}");
+}
+
+#[tokio::test]
+async fn admin_watches_the_kitchen_of_a_named_branch_without_working_it() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    let other = create_branch(&app, &admin, &company, "S02").await;
+    let id = add_bill(&app, &admin, &waiter, &company, &branch, "Soup", "Mesa 1").await;
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let here = format!("/api/v1/kitchen/lines?branch_id={branch}");
+    let (status, seen, _) = call(&app, "GET", &here, Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{seen}");
+    let (_, own, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    assert_eq!(seen, own);
+    assert_eq!(seen.as_array().unwrap().len(), 1);
+    let (status, empty, _) = call(&app, "GET", &format!("/api/v1/kitchen/lines?branch_id={other}"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty, json!([]));
+    let (status, _, _) = call(&app, "GET", &format!("/api/v1/kitchen/lines?branch_id={}", uuid::Uuid::new_v4()), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Watching is not cooking: only the cook marks work as ready.
+    let line = seen[0]["id"].as_str().unwrap();
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/kitchen/lines/{line}/ready"), Some(&admin), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Naming a branch opens nothing for anyone else.
+    let (status, _, _) = call(&app, "GET", &here, Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, still_own, _) = call(&app, "GET", &format!("/api/v1/kitchen/lines?branch_id={other}"), Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(still_own, own, "a cook always sees the branch they work in");
+
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/cancel"), Some(&waiter), Some(json!({"reason": "Error"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, voids, _) = call(&app, "GET", &format!("/api/v1/kitchen/voids?branch_id={branch}"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{voids}");
+    assert_eq!(voids.as_array().unwrap().len(), 1);
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/kitchen/voids/{}/dismiss", voids[0]["id"].as_str().unwrap()), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = call(&app, "GET", &format!("/api/v1/kitchen/voids?branch_id={branch}"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

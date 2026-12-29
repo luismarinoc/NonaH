@@ -59,6 +59,10 @@ li { padding: 0.9rem 1rem; border: 1px solid var(--muted); border-radius: 0.75re
    a browser default pill next to oversized text. */
 button { min-height: 2.6rem; padding: 0 1rem; border: 1px solid var(--line-strong); border-radius: 0.5rem; background: var(--ink-750); color: var(--text); font: inherit; font-size: 0.95rem; font-weight: 700; cursor: pointer; }
 button:hover { background: var(--ink-850); }
+#watch { display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem 1.2rem; font-size: 0.95rem; font-weight: 600; }
+#watch[hidden] { display: none; }
+#watch a { color: var(--text); }
+#watch select { min-height: 2.6rem; max-width: 100%; padding: 0 0.6rem; border: 1px solid var(--line-strong); border-radius: 0.5rem; background: var(--ink-750); color: var(--text); font: inherit; }
 #logout { min-height: 2rem; font-size: 0.85rem; font-weight: 600; }
 
 li { background: var(--ink-950); border-color: var(--line); box-shadow: 0 1px 2px rgb(20 41 80 / 0.10); }
