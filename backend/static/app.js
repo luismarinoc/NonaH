@@ -386,10 +386,18 @@ function setupScreen() {
       stat("Ticket promedio", money(row.average_ticket));
       if (data.is_today) stat("Abiertas", row.open_count + " · " + money(row.open_total));
       stat("Anuladas", String(row.cancelled_count));
-      stat("Comer en el local", money(row.dine_in_total) + " · " + tables(row.dine_in_count));
-      stat("Para llevar", money(row.takeaway_total) + " · " + tables(row.takeaway_count));
+
       const best3 = (row.top_products || []).map((entry) => entry.quantity + " × " + entry.name).join(" · ");
-      tile.append(top, bar, stats, node("p", "branch-top-products", best3 ? "Más vendido: " + best3 : (data.is_today ? "Todavía sin ventas hoy" : "Sin ventas ese día")));
+      const trio = node("div", "branch-trio");
+      const piece = (label, amount, count, tone) => {
+        const figure = node("div", "trio trio-" + tone);
+        figure.append(node("span", "kpi-label", label), node("strong", "", money(amount || 0)), node("small", "", tables(count || 0)));
+        trio.append(figure);
+      };
+      piece("Local", row.dine_in_total, row.dine_in_count, "here");
+      piece("Para llevar", row.takeaway_total, row.takeaway_count, "togo");
+      piece("Total", row.sold_total, row.closed_count, "all");
+      tile.append(top, trio, bar, stats, node("p", "branch-top-products", best3 ? "Más vendido: " + best3 : (data.is_today ? "Todavía sin ventas hoy" : "Sin ventas ese día")));
       if (branch) tile.onclick = () => localHome(item.company, branch);
       grid.append(tile);
     }

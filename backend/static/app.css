@@ -773,3 +773,15 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 .menu-row.unpriced { border-left: 4px solid var(--accent); }
 .menu-row.unpriced small { color: var(--accent-text); font-weight: 600; }
 .menu-empty { grid-column: 1 / -1; padding: 1rem; text-align: center; }
+
+.branch-trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; }
+.trio { display: grid; gap: 0.05rem; padding: 0.5rem 0.55rem; border-radius: 0.6rem; background: var(--ink-900); }
+.trio strong { font-size: 1.05rem; color: var(--brand-indigo); }
+.trio small { color: var(--muted); font-size: 0.75rem; }
+.trio .kpi-label { font-size: 0.68rem; }
+.trio-here { border-left: 4px solid var(--brand-indigo); }
+.trio-togo { border-left: 4px solid var(--accent); }
+.trio-all { background: var(--brand-indigo); }
+.trio-all strong, .trio-all small, .trio-all .kpi-label { color: #ffffff; }
+
+#branches + h2 { margin-top: 1.4rem; }
