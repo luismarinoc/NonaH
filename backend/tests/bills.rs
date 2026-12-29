@@ -1717,3 +1717,82 @@ async fn a_closed_table_shows_how_long_it_lasted_and_whether_it_was_to_go() {
     let (_, day) = call(&app, "GET", &format!("/api/v1/branches/{branch}/day"), Some(&admin), None).await;
     assert_eq!(find(&day["bills"], &open)["duration_minutes"], Value::Null);
 }
+
+async fn shift_bill_days(bill: &str, days: i32) {
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    let pool = PgPoolOptions::new().max_connections(1).connect(&url).await.expect("connect");
+    sqlx::query(
+        "UPDATE bills SET created_at = created_at - make_interval(days => $2),
+                          closed_at = closed_at - make_interval(days => $2)
+         WHERE id = $1::uuid",
+    )
+    .bind(bill)
+    .bind(days)
+    .execute(&pool)
+    .await
+    .expect("shift bill");
+}
+
+async fn santiago_day(offset: i32) -> String {
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    let pool = PgPoolOptions::new().max_connections(1).connect(&url).await.expect("connect");
+    sqlx::query_scalar("SELECT to_char((now() AT TIME ZONE 'America/Santiago')::date + $1, 'YYYY-MM-DD')")
+        .bind(offset)
+        .fetch_one(&pool)
+        .await
+        .expect("day")
+}
+
+#[tokio::test]
+async fn the_admin_reads_the_sales_of_today_yesterday_or_any_day() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let today_bill = open_with_line(&app, &waiter, &burger, "Mesa 1").await;
+    let old_bill = open_with_line(&app, &waiter, &burger, "Mesa 2").await;
+    let _ = call(&app, "POST", &format!("/api/v1/bills/{old_bill}/lines"), Some(&waiter), Some(json!({"product_id": burger, "quantity": 1}))).await;
+    for id in [&today_bill, &old_bill] {
+        let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
+        assert_eq!(closed, StatusCode::OK);
+    }
+    shift_bill_days(&old_bill, 1).await;
+    let _still_open = open_with_line(&app, &waiter, &burger, "Mesa 3").await;
+    let today = santiago_day(0).await;
+    let yesterday = santiago_day(-1).await;
+    let summary = format!("/api/v1/companies/{company}/summary");
+
+    let (status, body) = call(&app, "GET", &summary, Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["date"], json!(today));
+    assert_eq!(body["is_today"], json!(true));
+    assert_eq!(body["totals"]["sold_total"], json!(3500));
+    assert_eq!(body["totals"]["open_count"], json!(1));
+
+    let (status, body) = call(&app, "GET", &format!("{summary}?date={today}"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["totals"]["sold_total"], json!(3500));
+    assert_eq!(body["totals"]["open_count"], json!(1));
+
+    let (status, body) = call(&app, "GET", &format!("{summary}?date={yesterday}"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["date"], json!(yesterday));
+    assert_eq!(body["is_today"], json!(false));
+    assert_eq!(body["totals"]["sold_total"], json!(7000));
+    assert_eq!(body["totals"]["closed_count"], json!(1));
+    assert_eq!(body["totals"]["open_count"], json!(0));
+    assert_eq!(body["branches"][0]["top_products"], json!([{"name": "Hamburguesa", "quantity": 2}]));
+
+    let (status, body) = call(&app, "GET", &format!("{summary}?date=2020-01-01"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["totals"]["sold_total"], json!(0));
+
+    for bad in ["ayer", "2026-13-40", "2026-1-5"] {
+        let (status, error) = call(&app, "GET", &format!("{summary}?date={bad}"), Some(&admin), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {error}");
+        assert_eq!(code(&error), Some("INVALID_DATE"));
+    }
+}

@@ -721,3 +721,8 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 .day-stat.all { grid-column: 1 / -1; }
 .day-stat.all strong { font-size: 1.6rem; }
 .day-stat.togo-stat { border: 1px solid var(--accent); }
+
+.day-picker { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.day-picker button { min-height: 2.6rem; padding: 0 0.9rem; background: var(--ink-950); border: 1px solid var(--line-strong); color: var(--brand-indigo); }
+.day-picker button.active { background: var(--brand-indigo); color: #ffffff; border-color: var(--brand-indigo); }
+.day-picker input[type="date"] { width: auto; min-height: 2.6rem; }

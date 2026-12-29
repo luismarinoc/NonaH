@@ -254,7 +254,19 @@ function setupScreen() {
 
   // Today across every branch: company totals, then one comparable tile per
   // branch. Tapping a tile opens that branch.
-  async function renderSummary(item) {
+  // Shift a YYYY-MM-DD string by whole days without timezone drift.
+  function shiftDay(value, days) {
+    const [year, month, day] = value.split("-").map(Number);
+    const date = new Date(Date.UTC(year, month - 1, day + days));
+    return date.toISOString().slice(0, 10);
+  }
+
+  function dayLabel(value) {
+    const [year, month, day] = value.split("-");
+    return day + "-" + month + "-" + year;
+  }
+
+  async function renderSummary(item, date) {
     const box = document.querySelector("#summary");
     if (!box) return;
     const node = (tag, className, text) => {
@@ -265,19 +277,43 @@ function setupScreen() {
     };
     let data;
     try {
-      data = await api("GET", "/api/v1/companies/" + item.company.id + "/summary");
+      data = await api("GET", "/api/v1/companies/" + item.company.id + "/summary" + (date ? "?date=" + encodeURIComponent(date) : ""));
     } catch (error) {
       box.replaceChildren(node("p", "error", error.message));
       return;
     }
     if (!document.body.contains(box)) return;
     box.replaceChildren();
+    if (data.is_today) state.summaryToday = data.date;
+    const today = state.summaryToday || data.date;
+    const yesterday = shiftDay(today, -1);
     const head = node("div", "now-head");
-    head.append(node("h2", "", "Hoy en todas las sucursales"));
+    const title = data.is_today ? "Hoy en todas las sucursales" : (data.date === yesterday ? "Ayer en todas las sucursales" : "Ventas del " + dayLabel(data.date));
+    head.append(node("h2", "", title));
+    const picker = node("div", "day-picker");
+    const pick = (label, value) => {
+      const button = node("button", value === data.date ? "active" : "", label);
+      button.type = "button";
+      button.setAttribute("aria-pressed", value === data.date ? "true" : "false");
+      button.onclick = () => renderSummary(item, value === today ? undefined : value);
+      picker.append(button);
+    };
+    pick("Hoy", today);
+    pick("Ayer", yesterday);
+    const chooser = document.createElement("input");
+    chooser.type = "date";
+    chooser.max = today;
+    chooser.value = data.date;
+    chooser.setAttribute("aria-label", "Elegir otro día");
+    chooser.onchange = () => {
+      if (chooser.value) renderSummary(item, chooser.value === today ? undefined : chooser.value);
+    };
+    picker.append(chooser);
     const refresh = node("button", "back", "Actualizar");
     refresh.type = "button";
-    refresh.onclick = () => renderSummary(item);
-    head.append(refresh);
+    refresh.onclick = () => renderSummary(item, data.is_today ? undefined : data.date);
+    picker.append(refresh);
+    head.append(picker);
     box.append(head);
 
     const totals = data.totals || {};
@@ -289,10 +325,10 @@ function setupScreen() {
       return figure;
     };
     kpis.append(
-      kpi("Vendido hoy", money(totals.sold_total || 0), (totals.closed_count || 0) + " cuentas cerradas", "good"),
+      kpi(data.is_today ? "Vendido hoy" : "Vendido", money(totals.sold_total || 0), (totals.closed_count || 0) + " cuentas cerradas", "good"),
       kpi("Ticket promedio", money(totals.average_ticket || 0), "por cuenta cerrada"),
-      kpi("En mesa ahora", money(totals.open_total || 0), (totals.open_count || 0) + " mesas abiertas", "live"),
-      kpi("Para llevar", String(totals.takeaway_count || 0), "cuentas cerradas hoy"),
+      ...(data.is_today ? [kpi("En mesa ahora", money(totals.open_total || 0), (totals.open_count || 0) + " mesas abiertas", "live")] : []),
+      kpi("Para llevar", String(totals.takeaway_count || 0), data.is_today ? "cuentas cerradas hoy" : "cuentas cerradas"),
       kpi("Anuladas", String(totals.cancelled_count || 0), "no suman al total", "muted"),
     );
     box.append(kpis);
@@ -318,11 +354,11 @@ function setupScreen() {
       stat("Parte del día", share + "%");
       stat("Cerradas", String(row.closed_count));
       stat("Ticket promedio", money(row.average_ticket));
-      stat("Abiertas", row.open_count + " · " + money(row.open_total));
+      if (data.is_today) stat("Abiertas", row.open_count + " · " + money(row.open_total));
       stat("Anuladas", String(row.cancelled_count));
       stat("Para llevar", String(row.takeaway_count));
       const best3 = (row.top_products || []).map((entry) => entry.quantity + " × " + entry.name).join(" · ");
-      tile.append(top, bar, stats, node("p", "branch-top-products", best3 ? "Más vendido: " + best3 : "Todavía sin ventas hoy"));
+      tile.append(top, bar, stats, node("p", "branch-top-products", best3 ? "Más vendido: " + best3 : (data.is_today ? "Todavía sin ventas hoy" : "Sin ventas ese día")));
       if (branch) tile.onclick = () => localHome(item.company, branch);
       grid.append(tile);
     }
