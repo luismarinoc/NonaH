@@ -1130,11 +1130,18 @@ async fn a_new_table_is_suggested_the_first_free_name_in_the_whole_branch() {
 }
 
 #[test]
-fn every_comanda_keeps_the_same_look_however_long_it_waits() {
+fn a_comanda_is_marked_only_after_an_hour_and_a_half() {
     let script = include_str!("../static/kitchen.js");
     let style = include_str!("../static/kitchen.css");
+    // Fifteen minutes used to repaint the card; that is ordinary cooking time.
     assert!(!script.contains("classList.add(\"late\")"));
     assert!(!style.contains(".late"));
+    assert!(script.contains("const LONG_WAIT_MINUTES = 90;"));
+    assert!(script.contains("if (line.minutes_waiting >= LONG_WAIT_MINUTES) node.classList.add(\"waited\");"));
+    // A quiet mark: an amber edge and the amber time, never a new size.
+    assert!(style.contains(".comanda.waited { border-color: var(--warn);"));
+    assert!(style.contains(".comanda.waited .waiting { color: var(--warn); }"));
+    assert!(!style.contains(".waited .item"));
     // The wait still reads on each comanda, and the heading still counts the slow ones.
     assert!(script.contains("line.minutes_waiting + \" min\""));
     assert!(script.contains("line.minutes_waiting >= 15"));

@@ -1,5 +1,8 @@
 const statusNode = document.querySelector("#status");
 const linesNode = document.querySelector("#lines");
+// An hour and a half is no longer ordinary cooking time, so the comanda gets a
+// quiet mark. Fifteen minutes is still just the count in the heading.
+const LONG_WAIT_MINUTES = 90;
 const zonesNode = document.querySelector("#zones");
 
 // Forms and cancellations use #lines; the comandas live in the two zones.
@@ -281,6 +284,7 @@ async function refresh() {
         const zone = line.service === "takeaway" ? togoZone : roomZone;
         const node = document.createElement("li");
         node.className = "comanda";
+        if (line.minutes_waiting >= LONG_WAIT_MINUTES) node.classList.add("waited");
         // The server sends the longest wait first, so this is the cooking order.
         const turn = document.createElement("span");
         turn.className = "turn";
