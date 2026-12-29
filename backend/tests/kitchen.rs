@@ -136,6 +136,13 @@ async fn kitchen_sees_only_open_lines_in_its_active_branch_from_all_waiters() {
     let lines = lines.as_array().expect("lines array");
     assert_eq!(lines.len(), 2);
     assert!(lines.iter().any(|line| line["bill_id"] == first_id && line["name"] == "Sopa" && line["quantity"] == 2));
+    let sopa = lines.iter().find(|line| line["bill_id"] == first_id).unwrap();
+    assert!(sopa["id"].as_str().is_some());
+    assert_eq!(sopa["table_label"], "Mesa 1");
+    assert_eq!(sopa["service"], "dine_in");
+    assert_eq!(sopa["name"], "Sopa");
+    assert_eq!(sopa["quantity"], 2);
+    assert_eq!(sopa["note"], "");
     assert!(lines.iter().any(|line| line["bill_id"] == second_id && line["name"] == "Pan" && line["quantity"] == 2));
     assert!(lines.iter().all(|line| line["service"] == "dine_in"), "{lines:?}");
     let (status, body, _) = call(&app, "POST", &format!("/api/v1/bills/{second_id}/service"), Some(&second), Some(json!({"service": "takeaway"}))).await;
@@ -182,10 +189,70 @@ async fn kitchen_sees_only_open_lines_in_its_active_branch_from_all_waiters() {
     assert!(again.as_array().unwrap().iter().any(|line| line["name"] == "Sopa"));
 }
 
+async fn shift_line_minutes(line: &str, minutes: i32) {
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    let pool = PgPoolOptions::new().max_connections(1).connect(&url).await.expect("connect");
+    sqlx::query("UPDATE bill_lines SET created_at = created_at - make_interval(mins => $2) WHERE id = $1::uuid")
+        .bind(line)
+        .bind(minutes)
+        .execute(&pool)
+        .await
+        .expect("shift line");
+}
+
+#[tokio::test]
+async fn kitchen_waiting_time_survives_merging_a_product() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (status, _, cookie) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username": "admin", "password": "temporary-pass-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let admin = cookie.unwrap();
+    let (status, _, _) = call(&app, "POST", "/api/v1/auth/change-password", Some(&admin), Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let waiter = user(&app, &admin, &company, &branch, "server", "waiter").await;
+    let kitchen = user(&app, &admin, &company, &branch, "cook", "kitchen").await;
+    activate(&app, &waiter, &branch).await;
+    activate(&app, &kitchen, &branch).await;
+    let (status, product, _) = call(&app, "POST", &format!("/api/v1/companies/{company}/products"), Some(&admin), Some(json!({"name": "Sopa"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{product}");
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/branches/{branch}/prices"), Some(&admin), Some(json!({"product_id": product["id"], "amount": 2500}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, bill, _) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 1"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{bill}");
+    let bill_id = bill["id"].as_str().unwrap();
+    let path = format!("/api/v1/bills/{bill_id}/lines");
+    let (status, _, _) = call(&app, "POST", &path, Some(&waiter), Some(json!({"product_id": product["id"], "quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
+    assert_eq!(status, StatusCode::OK, "{lines}");
+    let lines = lines.as_array().expect("lines array");
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["minutes_waiting"], 0);
+    let line_id = lines[0]["id"].as_str().unwrap();
+    shift_line_minutes(line_id, 20).await;
+    let (status, aged, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
+    assert_eq!(status, StatusCode::OK, "{aged}");
+    assert_eq!(aged[0]["minutes_waiting"], 20);
+    let (status, _, _) = call(&app, "POST", &path, Some(&waiter), Some(json!({"product_id": product["id"], "quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, merged, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+    assert_eq!(merged.as_array().unwrap().len(), 1);
+    assert_eq!(merged[0]["id"], line_id);
+    assert_eq!(merged[0]["minutes_waiting"], 20);
+    assert_eq!(merged[0]["quantity"], 2);
+}
+
 #[test]
 fn kitchen_page_uses_safe_text_and_session_header() {
     let html = include_str!("../static/kitchen.html");
     let script = include_str!("../static/kitchen.js");
+    let css = include_str!("../static/kitchen.css");
+    assert!(script.contains("minutes_waiting"));
+    assert!(script.contains("late"));
+    assert!(css.contains(".late"));
     assert!(html.contains("/kitchen.js"));
     assert!(html.contains("/kitchen.css"));
     assert!(script.contains("/api/v1/auth/change-password"));

@@ -120,8 +120,13 @@ async function refresh() {
     if (!response.ok) throw new Error("No se pueden consultar las comandas.");
     const lines = await response.json();
     linesNode.replaceChildren();
+    let lateCount = 0;
     for (const line of lines) {
       const row = document.createElement("li");
+      if (line.minutes_waiting >= 15) {
+        row.classList.add("late");
+        lateCount++;
+      }
       const table = document.createElement("span");
       table.className = "table";
       table.textContent = line.table_label || "Sin mesa";
@@ -134,6 +139,9 @@ async function refresh() {
       const item = document.createElement("span");
       item.className = "item";
       item.textContent = line.quantity + " × " + line.name + (line.note ? " (" + line.note + ")" : "");
+      const waiting = document.createElement("span");
+      waiting.className = "waiting";
+      waiting.textContent = line.minutes_waiting + " min";
       const done = document.createElement("button");
       done.type = "button";
       done.textContent = "Listo";
@@ -145,10 +153,10 @@ async function refresh() {
         });
         refresh();
       };
-      row.append(table, item, done);
+      row.append(table, item, waiting, done);
       linesNode.append(row);
     }
-    statusNode.textContent = lines.length ? `${lines.length} líneas abiertas` : "No hay líneas abiertas.";
+    statusNode.textContent = (lines.length ? `${lines.length} líneas abiertas` : "No hay líneas abiertas.") + (lateCount ? ` · ${lateCount} demoradas` : "");
   } catch (error) {
     statusNode.textContent = error.message;
   }

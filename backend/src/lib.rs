@@ -3517,8 +3517,9 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap) -> Res
     if !authorized {
         return forbidden();
     }
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, String, i32, String, String)>(
-        "SELECT bl.id, b.id, b.table_label, bl.name, bl.quantity, bl.note, b.service
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, String, i32, String, String, i32)>(
+        "SELECT bl.id, b.id, b.table_label, bl.name, bl.quantity, bl.note, b.service,
+                GREATEST(0, floor(extract(epoch FROM (now() - bl.created_at)) / 60))::integer
          FROM bills b
          JOIN bill_lines bl ON bl.bill_id = b.id
          WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'open' AND bl.ready = false
@@ -3531,14 +3532,15 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap) -> Res
     let Ok(rows) = rows else {
         return internal();
     };
-    Json(json!(rows.iter().map(|(line_id, bill_id, table_label, name, quantity, note, service)| json!({
+    Json(json!(rows.iter().map(|(line_id, bill_id, table_label, name, quantity, note, service, minutes_waiting)| json!({
         "id": line_id,
         "bill_id": bill_id,
         "table_label": table_label,
         "service": service,
         "name": name,
         "quantity": quantity,
-        "note": note
+        "note": note,
+        "minutes_waiting": minutes_waiting
     })).collect::<Vec<_>>()))
     .into_response()
 }

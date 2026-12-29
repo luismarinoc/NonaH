@@ -54,3 +54,6 @@ li { padding: 1.25rem; border: 1px solid var(--muted); border-radius: 0.75rem; }
 
 li { background: var(--ink-950); border-color: var(--line); box-shadow: 0 1px 2px rgb(20 41 80 / 0.10); }
 .togo { display: inline-block; margin-left: 0.4rem; padding: 0.1rem 0.5rem; border-radius: 0.4rem; background: var(--accent); color: var(--on-accent); font-size: 0.9rem; letter-spacing: 0.06em; }
+.waiting { display: block; font-size: 1.3rem; font-weight: 700; }
+.late { background: #7b1717; border: 4px solid #ffcf61; color: #fff; }
+.late .table { color: #ffcf61; }
