@@ -102,7 +102,17 @@ function screen(title, body, options = {}) {
     actions.append(back);
   }
   if (actions.childElementCount) header.append(actions);
+  // The connected branch rides in the middle of the top bar, large enough to
+  // read it from the floor without looking for it.
+  if (options.branch) {
+    header.classList.add("has-branch");
+    const branch = document.createElement("p");
+    branch.className = "branch-now";
+    branch.textContent = options.branch;
+    header.append(branch);
+  }
   const titles = document.createElement("div");
+  titles.className = "top-titles";
   if (options.eyebrow) {
     const eye = document.createElement("p");
     eye.className = "eyebrow";
@@ -555,7 +565,7 @@ function setupScreen() {
           </div>
           <p class="error"></p>
         </form>
-      </div>`, { panelClass: "selling", back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName + " · " + state.branchName });
+      </div>`, { panelClass: "selling", back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName, branch: state.branchName });
     const form = document.querySelector("#product");
     const list = document.querySelector("#ingredient-list");
     const ingredientInput = document.querySelector("#ingredient-input");
@@ -941,7 +951,7 @@ function setupScreen() {
         <p class="hint">La zona horaria decide qué cuenta como “hoy” en las ventas de esta sucursal.</p>
         <div class="sheet-actions"><button type="button" id="branch-cancel">Volver</button><button class="primary" type="submit">Guardar cambios</button></div>
         <p class="error"></p>
-      </form>`, { back, backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName + " · " + state.branchName });
+      </form>`, { back, backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName, branch: state.branchName });
     document.querySelector("#branch-cancel").onclick = back;
     const form = document.querySelector("#branch-data");
     let branches;
@@ -994,7 +1004,7 @@ function setupScreen() {
   }
 
   async function staffScreen() {
-    screen("Personal", `<div id="staff"></div><form id="waiter" class="stack"><label>Sucursal<select id="staff-branch" name="branch_id" required></select></label><label>Rol<select name="role"><option value="waiter">Garz\u00f3n</option><option value="kitchen">Cocina</option></select></label><label>Usuario<input name="username" autocomplete="off" required></label><label>Contrase\u00f1a temporal<input name="password" type="password" minlength="12" required></label><button class="primary" type="submit">Crear</button></form><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName + " \u00b7 " + state.branchName });
+    screen("Personal", `<div id="staff"></div><form id="waiter" class="stack"><label>Sucursal<select id="staff-branch" name="branch_id" required></select></label><label>Rol<select name="role"><option value="waiter">Garz\u00f3n</option><option value="kitchen">Cocina</option></select></label><label>Usuario<input name="username" autocomplete="off" required></label><label>Contrase\u00f1a temporal<input name="password" type="password" minlength="12" required></label><button class="primary" type="submit">Crear</button></form><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName, branch: state.branchName });
     const branchSelect = document.querySelector("#staff-branch");
     const branches = await api("GET", "/api/v1/companies/" + state.companyId + "/branches");
     for (const branch of branches) {
@@ -1049,15 +1059,30 @@ function setupScreen() {
     }
   }
 
-  async function dayScreen() {
-    screen("Ahora en el local", `<div id="day-box" class="now"></div><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName + " · " + state.branchName, panelClass: "selling" });
+  async function dayScreen(date) {
+    screen("Ahora en el local", `<div id="day-box" class="now"></div><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName, branch: state.branchName, panelClass: "selling" });
     const box = document.querySelector("#day-box");
     let report;
     try {
-      report = await api("GET", "/api/v1/branches/" + state.branchId + "/day");
+      report = await api(
+        "GET",
+        "/api/v1/branches/" + state.branchId + "/day" + (date ? "?date=" + encodeURIComponent(date) : ""),
+      );
     } catch (error) {
       showError(error);
       return;
+    }
+    // Without a date the branch answers for today and says nothing about it, so
+    // the last known branch day is what names "Hoy" and "Ayer".
+    if (report.date && report.is_today) state.branchToday = report.date;
+    const today = state.branchToday || state.summaryToday || new Date().toISOString().slice(0, 10);
+    const shown = report.date || today;
+    const isToday = date ? Boolean(report.is_today) : true;
+    const heading = document.querySelector("h1");
+    if (heading) {
+      heading.textContent = isToday
+        ? "Ahora en el local"
+        : (shown === shiftDay(today, -1) ? "Ayer en el local" : "Local el " + dayLabel(shown));
     }
     const el = (tag, className, text) => {
       const node = document.createElement(tag);
@@ -1097,19 +1122,41 @@ function setupScreen() {
     );
     const refresh = el("button", "back", "Actualizar");
     refresh.type = "button";
-    refresh.onclick = dayScreen;
+    refresh.onclick = () => dayScreen(isToday ? undefined : shown);
     const attend = el("button", "primary", "Atender mesas");
     attend.type = "button";
     const branchName = state.branchName;
     const branchId = state.branchId;
     attend.onclick = () => floor({ branchId, branchName, onBack: () => dayScreen() });
     const actions = el("div", "now-actions");
-    actions.append(attend, refresh);
-    box.append(split, kpis, actions);
+    // Serving tables only makes sense on the live day.
+    if (isToday) actions.append(attend);
+    actions.append(refresh);
+    // Same three controls as the company view: today, yesterday, any day.
+    const picker = el("div", "day-picker");
+    const pick = (label, value) => {
+      const button = el("button", value === shown ? "active" : "", label);
+      button.type = "button";
+      button.setAttribute("aria-pressed", value === shown ? "true" : "false");
+      button.onclick = () => dayScreen(value === today ? undefined : value);
+      picker.append(button);
+    };
+    pick("Hoy", today);
+    pick("Ayer", shiftDay(today, -1));
+    const chooser = document.createElement("input");
+    chooser.type = "date";
+    chooser.max = today;
+    chooser.value = shown;
+    chooser.setAttribute("aria-label", "Elegir otro día");
+    chooser.onchange = () => {
+      if (chooser.value) dayScreen(chooser.value === today ? undefined : chooser.value);
+    };
+    picker.append(chooser);
+    box.append(picker, split, kpis, actions);
     const groups = [
       ["open", "Mesas abiertas", "Todavía no se cierran"],
-      ["closed", "Cerradas hoy", "Ya registradas como venta"],
-      ["cancelled", "Anuladas hoy", "No cuentan en la venta"],
+      ["closed", isToday ? "Cerradas hoy" : "Cerradas el " + dayLabel(shown), "Ya registradas como venta"],
+      ["cancelled", isToday ? "Anuladas hoy" : "Anuladas el " + dayLabel(shown), "No cuentan en la venta"],
     ];
     for (const [status, title, hint] of groups) {
       const list = bills.filter((bill) => bill.status === status);
@@ -1243,15 +1290,39 @@ function setupScreen() {
       section.append(grid);
       box.append(section);
     }
+    // What sells most, ranked by units, with a bar for the share of each
+    // product over the best seller. Only the head of the list is useful here.
     const sold = el("section", "now-group");
-    sold.append(el("h2", "", "Productos vendidos hoy"));
-    if ((report.lines || []).length === 0) sold.append(el("p", "empty", "Todavía no hay ventas cerradas"));
-    const ranked = [...(report.lines || [])].sort((left, right) => right.quantity - left.quantity || left.name.localeCompare(right.name));
-    for (const line of ranked) {
-      const row = el("p", "row");
-      row.append(el("span", "", line.quantity + " × " + line.name), el("span", "price", money(line.amount)));
+    const soldHead = el("div", "now-head");
+    soldHead.append(el("h2", "", "Lo que más se vende"), el("span", "kpi-hint", "por unidades"));
+    sold.append(soldHead);
+    const ranked = [...(report.lines || [])].sort(
+      (left, right) => right.quantity - left.quantity || left.name.localeCompare(right.name),
+    );
+    if (ranked.length === 0) sold.append(el("p", "empty", "Todavía no hay ventas cerradas"));
+    const best = ranked.length ? ranked[0].quantity : 0;
+    const units = ranked.reduce((sum, line) => sum + line.quantity, 0);
+    for (const [index, line] of ranked.slice(0, 8).entries()) {
+      const row = el("div", "rank-row");
+      const head = el("div", "rank-head");
+      head.append(
+        el("span", "rank-place", String(index + 1)),
+        el("span", "rank-name", line.name),
+        el("span", "rank-units", line.quantity + " u"),
+        el("span", "price", money(line.amount)),
+      );
+      const track = el("div", "rank-track");
+      const fill = el("div", "rank-fill");
+      fill.style.width = (best ? Math.round((line.quantity / best) * 100) : 0) + "%";
+      track.append(fill);
+      row.append(head, track);
       sold.append(row);
     }
+    if (ranked.length > 8) {
+      const rest = ranked.slice(8).reduce((sum, line) => sum + line.quantity, 0);
+      sold.append(el("p", "kpi-hint", "y " + (ranked.length - 8) + " productos más, " + rest + " unidades"));
+    }
+    if (units) sold.append(el("p", "kpi-hint", "Total del día: " + units + " unidades en " + ranked.length + " productos"));
     box.append(sold);
 
     const moves = el("section", "now-group");
@@ -1324,6 +1395,45 @@ async function branchScreen() {
   }
 }
 
+// An icon for each menu family, matched by keyword over its free-text name.
+// Accents are stripped before matching, so "Café" and "Cafe" land on the same row.
+const CATEGORY_ICONS = [
+  [["hamburgues", "burger"], "\u{1F354}"],
+  [["completo", "hotdog", "hot dog", "vienes"], "\u{1F32D}"],
+  [["papa", "frita"], "\u{1F35F}"],
+  [["bebida", "refresco", "gaseosa", "jugo", "agua"], "\u{1F964}"],
+  [["empanada"], "\u{1F95F}"],
+  [["pizza"], "\u{1F355}"],
+  [["sandwich", "sanguche", "churrasco", "barros", "lomito", "ave "], "\u{1F96A}"],
+  [["ensalada", "vegetarian", "vegana"], "\u{1F957}"],
+  [["postre", "torta", "kuchen", "dulce"], "\u{1F370}"],
+  [["helado"], "\u{1F366}"],
+  [["cafe", "infusion", "cafeteria"], "☕"],
+  [["cerveza", "schop", "chop"], "\u{1F37A}"],
+  [["vino", "trago", "coctel", "cocktail", "pisco", "bar"], "\u{1F377}"],
+  [["carne", "parrilla", "asado", "lomo"], "\u{1F969}"],
+  [["pollo", "alitas"], "\u{1F357}"],
+  [["pescado", "marisco", "ceviche"], "\u{1F41F}"],
+  [["sopa", "cazuela", "caldo"], "\u{1F372}"],
+  [["desayuno", "huevo", "once"], "\u{1F373}"],
+];
+
+function categoryIcon(name) {
+  const plain = String(name || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "");
+  for (const [keys, icon] of CATEGORY_ICONS) {
+    if (keys.some((key) => plain.includes(key))) return icon;
+  }
+  return "\u{1F37D}️";
+}
+
+// The branch the waiter is connected to, empty when there is no context yet.
+function waiterBranch(me) {
+  return (me.context && me.context.branch_name) || "";
+}
+
 // The waiter screen. With options.branchId it runs for the admin: every open
 // table of that branch (with its waiter), that branch's menu, and no Día panel.
 async function floor(options = {}) {
@@ -1331,6 +1441,8 @@ async function floor(options = {}) {
   const branchQuery = adminMode ? "?branch_id=" + encodeURIComponent(options.branchId) : "";
   const catalog = await api("GET", "/api/v1/catalog" + branchQuery);
   let bill = { status: "none", lines: [], total: 0 };
+  // The line whose big controls are open, kept by id across the 5-second refresh.
+  let openLine = null;
   screen("Cuenta", `
     <div class="sell">
       <div class="catalog-side">
@@ -1360,7 +1472,10 @@ async function floor(options = {}) {
         </div>
         <div class="service-pick" id="ticket-service" role="group" aria-label="Para comer aquí o para llevar"><button type="button" data-service="dine_in">Comer aquí</button><button type="button" data-service="takeaway">Para llevar</button></div>
         <div id="lines"></div>
-        <p class="total" id="total"></p>
+        <div class="ticket-total">
+          <span class="kpi-label">Total a pagar</span>
+          <strong id="total"></strong>
+        </div>
         <button class="primary" id="close" type="button">Cerrar cuenta</button>
         <label class="quiet-field">Nota extra<input id="line-note" maxlength="80" autocomplete="off" placeholder="Opcional"></label>
         <div class="quiet">
@@ -1386,7 +1501,8 @@ async function floor(options = {}) {
     panelClass: "selling",
     back: options.onBack,
     backLabel: "Volver",
-    eyebrow: "Administrador · " + (options.branchName || ""),
+    eyebrow: "Administrador",
+    branch: options.branchName || "",
   } : {
     panelClass: "selling",
     back: async () => {
@@ -1394,6 +1510,8 @@ async function floor(options = {}) {
       loginScreen();
     },
     backLabel: "Salir",
+    eyebrow: options.username || "",
+    branch: waiterBranch(options),
   });
   if (adminMode) document.querySelector("#day").hidden = true;
   const groups = new Map();
@@ -1549,7 +1667,16 @@ async function floor(options = {}) {
     for (const name of categoryNames) {
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = name;
+      // Icon and name are separate text nodes: the family name is data and is
+      // never interpolated into markup.
+      const icon = document.createElement("span");
+      icon.className = "cat-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.textContent = categoryIcon(name);
+      const label = document.createElement("span");
+      label.className = "cat-name";
+      label.textContent = name;
+      button.append(icon, label);
       if (name === selected) button.className = "active";
       button.onclick = () => {
         selected = name;
@@ -1575,7 +1702,17 @@ async function floor(options = {}) {
     lines.replaceChildren();
     for (const line of bill.lines || []) {
       const row = document.createElement("article");
-      row.className = "line";
+      // At rest a line is one compact row. Touching it opens the big controls
+      // for that line only, so the ticket stays short while nobody edits.
+      const openHere = line.id === openLine;
+      row.className = openHere ? "line open" : "line";
+      row.onclick = () => {
+        openLine = openHere ? null : line.id;
+        renderBill();
+      };
+      const count = document.createElement("span");
+      count.className = "line-count";
+      count.textContent = "×" + line.quantity;
       const body = document.createElement("div");
       const title = document.createElement("strong");
       title.textContent = line.name + (line.ready ? " · listo" : "");
@@ -1595,6 +1732,8 @@ async function floor(options = {}) {
       value.textContent = money(line.quantity * line.unit_amount);
       const stepper = document.createElement("div");
       stepper.className = "stepper";
+      // Acting on the controls must never fold the line back.
+      stepper.onclick = (event) => event.stopPropagation();
       const less = document.createElement("button");
       less.type = "button";
       less.className = "less";
@@ -1658,8 +1797,9 @@ async function floor(options = {}) {
       }
       const head = document.createElement("div");
       head.className = "line-head";
-      head.append(body, value);
-      row.append(head, stepper);
+      head.append(count, body, value);
+      row.append(head);
+      if (openHere) row.append(stepper);
       lines.append(row);
     }
     document.querySelector("#total").textContent = money(bill.total || 0);

@@ -72,6 +72,27 @@ body {
   margin-bottom: 1rem;
 }
 
+/* With a branch the bar becomes three tracks, so the branch name sits in the
+   true centre of the window whatever the side content weighs. */
+.top.has-branch {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+}
+.top.has-branch .top-actions { grid-column: 1; justify-self: start; }
+.top.has-branch .branch-now { grid-column: 2; }
+.top.has-branch .top-titles { grid-column: 3; justify-self: end; text-align: right; }
+
+.branch-now {
+  margin: 0;
+  font-size: clamp(1.9rem, 3.4vw, 2.9rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+  text-align: center;
+  color: var(--brand-indigo);
+}
+
 .top-actions {
   display: flex;
   gap: 0.5rem;
@@ -159,6 +180,21 @@ button.back { min-height: 2.75rem; background: transparent; border: 1px solid va
   font-size: 0.95rem;
 }
 .categories button.active { background: var(--accent); color: var(--on-accent); font-weight: 700; }
+
+/* Family buttons read as icon over name, so the waiter finds the group by
+   shape before reading it. */
+.categories button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.1rem;
+  min-height: 3.9rem;
+  padding: 0.4rem 0.9rem;
+  line-height: 1.1;
+}
+.cat-icon { font-size: 1.45rem; line-height: 1; }
+.cat-name { font-size: 0.9rem; }
 .open-bills button { border-color: var(--muted); color: var(--text); }
 .open-bills button.active { background: var(--text); color: var(--ink-900); font-weight: 700; border-color: var(--text); }
 .open-bills button.add-table { border-style: dashed; border-color: var(--accent); color: var(--accent); font-weight: 700; }
@@ -223,10 +259,28 @@ button:disabled { opacity: 0.4; }
   gap: 0.45rem;
   background: var(--ink-950);
   border-radius: 0.75rem;
-  padding: 0.6rem 0.65rem;
-  margin: 0 0 0.45rem;
+  padding: 0.35rem 0.6rem;
+  margin: 0 0 0.3rem;
+  cursor: pointer;
 }
-.line-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.6rem; }
+/* The open line is the only one that grows to touch size. */
+.line.open { padding: 0.6rem 0.65rem; margin-bottom: 0.45rem; outline: 1px solid var(--line-strong); }
+.line-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.3rem;
+}
+.line.open .line-head { align-items: flex-start; }
+.line-head > div { flex: 1 1 auto; min-width: 0; }
+.line-count {
+  flex: 0 0 auto;
+  min-width: 1.9rem;
+  font-weight: 700;
+  font-size: 0.95rem;
+  opacity: 0.8;
+}
 .stepper { display: flex; align-items: center; justify-content: flex-end; gap: 0.35rem; }
 .stepper .qty {
   min-width: 3.2rem;
@@ -351,6 +405,40 @@ button.less {
 .empty { color: var(--muted); }
 .row { display: flex; justify-content: space-between; gap: 1rem; margin: 0.35rem 0; align-items: center; }
 .total { font-size: 1.8rem; font-weight: 700; }
+
+/* Best-seller ranking: the bar is the share against the best seller. */
+.rank-row { margin: 0 0 0.55rem; }
+.rank-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin-bottom: 0.2rem;
+}
+.rank-place {
+  flex: 0 0 auto;
+  min-width: 1.4rem;
+  font-weight: 800;
+  color: var(--accent-text);
+}
+.rank-name { flex: 1 1 auto; min-width: 0; font-weight: 600; }
+.rank-units { flex: 0 0 auto; font-weight: 700; }
+.rank-track {
+  height: 0.45rem;
+  border-radius: 999px;
+  background: var(--ink-800);
+  overflow: hidden;
+}
+.rank-fill { height: 100%; background: var(--accent); border-radius: 999px; }
+
+/* The ticket total is read, not pressed: a label and a calm figure. */
+.ticket-total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin: 0.5rem 0 0.6rem;
+}
+.ticket-total strong { font-size: 1.45rem; font-weight: 700; letter-spacing: -0.02em; }
 .error { color: var(--danger-text); }
 
 .catalog-side { display: grid; gap: 0.8rem; align-content: start; }

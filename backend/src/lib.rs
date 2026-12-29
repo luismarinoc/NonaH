@@ -400,6 +400,7 @@ async fn branch_day(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(branch_id): Path<Uuid>,
+    Query(query): Query<SummaryQuery>,
 ) -> Response {
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
@@ -407,12 +408,25 @@ async fn branch_day(
     if !actor.is_platform_admin {
         return forbidden();
     }
-    let branch = sqlx::query_as::<_, (Uuid,)>("SELECT company_id FROM branches WHERE id = $1 AND status = 'active'")
+    let branch = sqlx::query_as::<_, (Uuid, String)>("SELECT company_id, timezone FROM branches WHERE id = $1 AND status = 'active'")
         .bind(branch_id)
         .fetch_optional(&state.pool)
         .await;
-    let Ok(Some((company_id,))) = branch else {
+    let Ok(Some((company_id, timezone))) = branch else {
         return not_found();
+    };
+    let requested = match summary_date(&state, query.date.as_deref()).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let today = sqlx::query_scalar::<_, String>(
+        "SELECT to_char((now() AT TIME ZONE $1)::date, 'YYYY-MM-DD')",
+    )
+    .bind(&timezone)
+    .fetch_one(&state.pool)
+    .await;
+    let Ok(today) = today else {
+        return internal();
     };
     let rows = sqlx::query_as::<_, ReportLine>(
         "SELECT bl.name, sum(bl.quantity)::int AS quantity, sum(bl.quantity * bl.unit_amount)::bigint AS amount
@@ -420,12 +434,13 @@ async fn branch_day(
          JOIN bill_lines bl ON bl.bill_id = b.id
          JOIN branches br ON br.id = b.branch_id
          WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'closed'
-           AND (b.closed_at AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date
+           AND (b.closed_at AT TIME ZONE br.timezone)::date = COALESCE($3::date, (now() AT TIME ZONE br.timezone)::date)
          GROUP BY bl.name
          ORDER BY bl.name",
     )
     .bind(company_id)
     .bind(branch_id)
+    .bind(requested.as_deref())
     .fetch_all(&state.pool)
     .await;
     let Ok(rows) = rows else {
@@ -443,13 +458,14 @@ async fn branch_day(
          JOIN users u ON u.id = b.created_by
          LEFT JOIN bill_lines bl ON bl.bill_id = b.id
          WHERE b.company_id = $1 AND b.branch_id = $2
-           AND (b.status = 'open'
-                OR (COALESCE(b.closed_at, b.created_at) AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date)
+           AND ((b.status = 'open' AND COALESCE($3::date, (now() AT TIME ZONE br.timezone)::date) = (now() AT TIME ZONE br.timezone)::date)
+                OR (b.status <> 'open' AND (COALESCE(b.closed_at, b.created_at) AT TIME ZONE br.timezone)::date = COALESCE($3::date, (now() AT TIME ZONE br.timezone)::date)))
          GROUP BY b.id, u.username, br.timezone
          ORDER BY CASE b.status WHEN 'open' THEN 0 WHEN 'closed' THEN 1 ELSE 2 END, b.created_at",
     )
     .bind(company_id)
     .bind(branch_id)
+    .bind(requested.as_deref())
     .fetch_all(&state.pool)
     .await;
     let Ok(bills) = bills else {
@@ -488,7 +504,7 @@ async fn branch_day(
     let total: i64 = rows.iter().map(|line| line.amount).sum();
     let count = |status: &str| bills.iter().filter(|bill| bill.status == status).count();
     let open_total: i64 = bills.iter().filter(|bill| bill.status == "open").map(|bill| bill.total).sum();
-    Json(json!({
+    let mut body = json!({
         "total": total,
         "open_count": count("open"),
         "open_total": open_total,
@@ -513,8 +529,12 @@ async fn branch_day(
             "total": bill.total,
             "history": history(bill.id)
         })).collect::<Vec<_>>()
-    }))
-    .into_response()
+    });
+    if let Some(day) = requested {
+        body["is_today"] = json!(day == today);
+        body["date"] = json!(day);
+    }
+    Json(body).into_response()
 }
 
 #[derive(sqlx::FromRow)]
@@ -3088,9 +3108,28 @@ async fn me(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(actor) = actor(&state, &headers).await else {
         return revoked();
     };
-    let context = live_context(&state, &actor).await.map(|(company_id, branch_id)| {
-        json!({ "company_id": company_id, "branch_id": branch_id })
-    });
+    // The connected branch travels with its name so every screen can show where
+    // the user is operating, not just an opaque id.
+    let context = match live_context(&state, &actor).await {
+        Some((company_id, branch_id)) => {
+            let named = sqlx::query_as::<_, (String, String)>(
+                "SELECT code, name FROM branches WHERE id = $1",
+            )
+            .bind(branch_id)
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten();
+            let (branch_code, branch_name) = named.unwrap_or_default();
+            Some(json!({
+                "company_id": company_id,
+                "branch_id": branch_id,
+                "branch_code": branch_code,
+                "branch_name": branch_name
+            }))
+        }
+        None => None,
+    };
     Json(json!({
         "username": username_of(&state, actor.user_id).await,
         "must_change_password": actor.must_change_password,

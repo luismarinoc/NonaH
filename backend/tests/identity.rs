@@ -364,6 +364,32 @@ async fn branch_switch_is_exclusive_and_revokes_the_previous_session() {
 }
 
 #[tokio::test]
+async fn me_names_the_connected_branch() {
+    let _guard = lock().lock().await;
+    let (app, _) = app(test_config()).await;
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "E01").await;
+    let (created, branch_body, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/companies/{company}/branches"),
+        Some(&admin),
+        Some(json!({"code": "S01", "name": "Escobar", "timezone": "America/Santiago"})),
+    )
+    .await;
+    assert_eq!(created, StatusCode::CREATED, "{branch_body}");
+    let branch = branch_body["id"].as_str().unwrap().to_string();
+    let waiter = create_staff(&app, &admin, &company, &branch, "pedro", "waiter").await;
+
+    let (status, body, _) = call(&app, "GET", "/api/v1/me", Some(&waiter), None).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["context"]["branch_id"].as_str(), Some(branch.as_str()));
+    assert_eq!(body["context"]["branch_name"].as_str(), Some("Escobar"));
+    assert_eq!(body["context"]["branch_code"].as_str(), Some("S01"));
+}
+
+#[tokio::test]
 async fn concurrent_switches_leave_one_authoritative_context() {
     let _guard = lock().lock().await;
     let (app, pool) = app(test_config()).await;

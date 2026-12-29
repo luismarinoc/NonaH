@@ -1830,6 +1830,76 @@ async fn the_admin_reads_the_sales_of_today_yesterday_or_any_day() {
 }
 
 #[tokio::test]
+async fn the_admin_reads_a_branch_on_the_requested_day() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let old = open_with_line(&app, &waiter, &burger, "Mesa ayer").await;
+    let current = open_with_line(&app, &waiter, &burger, "Mesa hoy").await;
+    for bill in [&old, &current] {
+        let (status, body) = call(&app, "POST", &format!("/api/v1/bills/{bill}/close"), Some(&waiter), Some(json!({}))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    shift_bill_days(&old, 1).await;
+    let live = open_with_line(&app, &waiter, &burger, "Mesa abierta").await;
+    let voided = open_with_line(&app, &waiter, &burger, "Mesa anulada").await;
+    let (status, body) = call(&app, "POST", &format!("/api/v1/bills/{voided}/cancel"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    shift_bill_days(&voided, 1).await;
+    let today = santiago_day(0).await;
+    let yesterday = santiago_day(-1).await;
+    let route = format!("/api/v1/branches/{branch}/day");
+
+    let (status, present) = call(&app, "GET", &route, Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{present}");
+    assert!(present.get("date").is_none(), "the original no-query response stays unchanged");
+    assert_eq!(present["total"], json!(3500));
+    assert_eq!(present["closed_count"], json!(1));
+    assert_eq!(present["open_count"], json!(1));
+    assert_eq!(present["open_total"], json!(3500));
+    let ids = |body: &Value| body["bills"].as_array().unwrap().iter()
+        .map(|bill| bill["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert!(ids(&present).contains(&current));
+    assert!(!ids(&present).contains(&old));
+
+    let (status, current_day) = call(&app, "GET", &format!("{route}?date={today}"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{current_day}");
+    assert_eq!(current_day["date"], json!(today));
+    assert_eq!(current_day["is_today"], json!(true));
+    assert_eq!(current_day["total"], json!(3500));
+    assert_eq!(current_day["closed_count"], json!(1));
+    assert_eq!(current_day["open_count"], json!(1));
+    assert!(ids(&current_day).contains(&current));
+    assert!(!ids(&current_day).contains(&old));
+
+    let (status, previous) = call(&app, "GET", &format!("{route}?date={yesterday}"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{previous}");
+    assert_eq!(previous["date"], json!(yesterday));
+    assert_eq!(previous["is_today"], json!(false));
+    assert_eq!(previous["total"], json!(3500));
+    assert_eq!(previous["lines"], json!([{"name": "Hamburguesa", "quantity": 1, "amount": 3500}]));
+    assert_eq!(previous["closed_count"], json!(1));
+    assert_eq!(previous["cancelled_count"], json!(1));
+    assert_eq!(previous["open_count"], json!(0));
+    assert_eq!(previous["open_total"], json!(0));
+    assert!(ids(&previous).contains(&old));
+    assert!(ids(&previous).contains(&voided));
+    assert!(!ids(&previous).contains(&current));
+    assert!(!ids(&previous).contains(&live));
+
+    for bad in ["ayer", "2026-13-40", "2026-1-5"] {
+        let (status, error) = call(&app, "GET", &format!("{route}?date={bad}"), Some(&admin), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {error}");
+        assert_eq!(code(&error), Some("INVALID_DATE"));
+        assert_eq!(error["error"]["message"], "Date must be YYYY-MM-DD");
+    }
+}
+
+#[tokio::test]
 async fn the_admin_lists_company_users_with_their_branches_and_reassigns_them() {
     let _guard = lock().lock().await;
     let app = app().await;
@@ -2131,6 +2201,40 @@ async fn the_admin_does_on_any_table_what_its_waiter_does() {
     assert_eq!(users[0], ("bill.open", "garzon"));
     assert!(users[1..].iter().all(|(_, user)| *user == "admin"), "{users:?}");
     assert_eq!(users.last().unwrap().0, "bill.close");
+}
+
+#[tokio::test]
+async fn an_admin_closes_a_waiters_table_without_becoming_its_owner() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let id = open_with_line(&app, &waiter, &burger, "Mesa 1").await;
+
+    let (status, closed) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&admin), Some(json!({"operation_number": "7001"}))).await;
+    assert_eq!(status, StatusCode::OK, "{closed}");
+    assert_eq!(closed["status"], "closed");
+
+    let (status, owned) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{owned}");
+    assert_eq!(owned["status"], "closed");
+    let (status, history) = call(&app, "GET", &format!("/api/v1/bills/{id}/history"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{history}");
+    assert_eq!(history["waiter"], "garzon", "the opener remains the owner");
+    let actions: Vec<(&str, &str)> = history["events"].as_array().unwrap().iter()
+        .map(|event| (event["action"].as_str().unwrap(), event["user"].as_str().unwrap()))
+        .collect();
+    assert_eq!(actions, vec![("bill.open", "garzon"), ("bill.line_add", "garzon"), ("bill.close", "admin")]);
+
+    let (status, events) = call(&app, "GET", &format!("/api/v1/branches/{branch}/events"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{events}");
+    let closing = events.as_array().unwrap().iter()
+        .find(|event| event["action"] == "bill.close" && event["table_label"] == "Mesa 1")
+        .expect("branch closing event");
+    assert_eq!(closing["waiter"], "admin", "the event names the person who closed the table");
 }
 
 #[tokio::test]

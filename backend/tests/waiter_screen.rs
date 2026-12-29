@@ -167,6 +167,55 @@ async fn admin_setup_creates_a_waiter_who_sees_the_priced_product() {
 }
 
 #[test]
+fn the_waiter_screen_names_the_connected_branch() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("function waiterBranch(me)"));
+    assert!(script.contains("me.context && me.context.branch_name"));
+    assert!(script.contains("branch: waiterBranch(options)"));
+    assert!(script.contains("branch.textContent = options.branch"));
+    let style = include_str!("../static/app.css");
+    assert!(style.contains(".branch-now"));
+    assert!(style.contains("grid-template-columns: 1fr auto 1fr"));
+}
+
+#[test]
+fn each_menu_family_button_carries_an_icon_beside_its_name() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("function categoryIcon(name)"));
+    assert!(script.contains("icon.textContent = categoryIcon(name)"));
+    assert!(script.contains("label.textContent = name"));
+    assert!(script.contains("button.append(icon, label)"));
+    assert!(!script.contains("button.innerHTML"));
+    let style = include_str!("../static/app.css");
+    assert!(style.contains(".cat-icon"));
+    assert!(style.contains(".cat-name"));
+}
+
+#[test]
+fn a_bill_line_stays_compact_until_the_waiter_opens_it() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("const openHere = line.id === openLine"));
+    assert!(script.contains("row.className = openHere ? \"line open\" : \"line\""));
+    assert!(script.contains("if (openHere) row.append(stepper)"));
+    assert!(script.contains("stepper.onclick = (event) => event.stopPropagation()"));
+    assert!(script.contains("Total a pagar"));
+    let style = include_str!("../static/app.css");
+    assert!(style.contains(".line.open"));
+    assert!(style.contains(".ticket-total"));
+}
+
+#[test]
+fn the_branch_day_screen_offers_today_yesterday_and_any_day() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("async function dayScreen(date)"));
+    assert!(script.contains("\"/day\" + (date ? \"?date=\" + encodeURIComponent(date) : \"\")"));
+    assert!(script.contains("pick(\"Hoy\", today)"));
+    assert!(script.contains("pick(\"Ayer\", shiftDay(today, -1))"));
+    assert!(script.contains("chooser.type = \"date\""));
+    assert!(script.contains("Lo que m\u{e1}s se vende"));
+}
+
+#[test]
 fn setup_keeps_user_names_out_of_html_templates() {
     let script = include_str!("../static/app.js");
     assert!(script.contains("name.textContent = item.name"));
