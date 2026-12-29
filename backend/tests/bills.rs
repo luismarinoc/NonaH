@@ -1628,6 +1628,9 @@ async fn the_admin_compares_every_branch_of_the_company_for_today() {
     assert_eq!(totals["open_total"], json!(3500));
     assert_eq!(totals["cancelled_count"], json!(1));
     assert_eq!(totals["takeaway_count"], json!(1));
+    assert_eq!(totals["takeaway_total"], json!(1500));
+    assert_eq!(totals["dine_in_count"], json!(2));
+    assert_eq!(totals["dine_in_total"], json!(10500));
 
     let branches = body["branches"].as_array().unwrap();
     assert_eq!(branches.len(), 2, "{body}");
@@ -1647,6 +1650,12 @@ async fn the_admin_compares_every_branch_of_the_company_for_today() {
     assert_eq!(s["average_ticket"], json!(1500));
     assert_eq!(s["open_count"], json!(0));
     assert_eq!(s["takeaway_count"], json!(1));
+    assert_eq!(s["takeaway_total"], json!(1500));
+    assert_eq!(s["dine_in_count"], json!(0));
+    assert_eq!(s["dine_in_total"], json!(0));
+    assert_eq!(n["dine_in_count"], json!(2));
+    assert_eq!(n["dine_in_total"], json!(10500));
+    assert_eq!(n["takeaway_total"], json!(0));
     assert!(s["name"].is_string());
 }
 

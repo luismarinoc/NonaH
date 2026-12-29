@@ -532,6 +532,9 @@ struct BranchSummary {
     open_total: i64,
     cancelled_count: i32,
     takeaway_count: i32,
+    takeaway_total: i64,
+    dine_in_count: i32,
+    dine_in_total: i64,
 }
 
 fn average(total: i64, count: i32) -> i64 {
@@ -605,7 +608,10 @@ async fn company_summary(
                 count(t.id) FILTER (WHERE t.status = 'open' AND t.live)::int AS open_count,
                 COALESCE(sum(t.total) FILTER (WHERE t.status = 'open' AND t.live), 0)::bigint AS open_total,
                 count(t.id) FILTER (WHERE t.status = 'cancelled' AND t.touched_today)::int AS cancelled_count,
-                count(t.id) FILTER (WHERE t.status = 'closed' AND t.closed_today AND t.service = 'takeaway')::int AS takeaway_count
+                count(t.id) FILTER (WHERE t.status = 'closed' AND t.closed_today AND t.service = 'takeaway')::int AS takeaway_count,
+                COALESCE(sum(t.total) FILTER (WHERE t.status = 'closed' AND t.closed_today AND t.service = 'takeaway'), 0)::bigint AS takeaway_total,
+                count(t.id) FILTER (WHERE t.status = 'closed' AND t.closed_today AND t.service = 'dine_in')::int AS dine_in_count,
+                COALESCE(sum(t.total) FILTER (WHERE t.status = 'closed' AND t.closed_today AND t.service = 'dine_in'), 0)::bigint AS dine_in_total
          FROM branches br
          LEFT JOIN (
              SELECT b.id, b.branch_id, b.status, b.service,
@@ -664,7 +670,10 @@ async fn company_summary(
             "open_count": rows.iter().map(|row| row.open_count).sum::<i32>(),
             "open_total": rows.iter().map(|row| row.open_total).sum::<i64>(),
             "cancelled_count": rows.iter().map(|row| row.cancelled_count).sum::<i32>(),
-            "takeaway_count": rows.iter().map(|row| row.takeaway_count).sum::<i32>()
+            "takeaway_count": rows.iter().map(|row| row.takeaway_count).sum::<i32>(),
+            "takeaway_total": rows.iter().map(|row| row.takeaway_total).sum::<i64>(),
+            "dine_in_count": rows.iter().map(|row| row.dine_in_count).sum::<i32>(),
+            "dine_in_total": rows.iter().map(|row| row.dine_in_total).sum::<i64>()
         },
         "branches": rows.iter().map(|row| json!({
             "branch_id": row.id,
@@ -676,6 +685,9 @@ async fn company_summary(
             "open_total": row.open_total,
             "cancelled_count": row.cancelled_count,
             "takeaway_count": row.takeaway_count,
+            "takeaway_total": row.takeaway_total,
+            "dine_in_count": row.dine_in_count,
+            "dine_in_total": row.dine_in_total,
             "top_products": top(row.id)
         })).collect::<Vec<_>>()
     }))

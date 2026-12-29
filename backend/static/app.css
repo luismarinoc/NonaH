@@ -726,3 +726,20 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 .day-picker button { min-height: 2.6rem; padding: 0 0.9rem; background: var(--ink-950); border: 1px solid var(--line-strong); color: var(--brand-indigo); }
 .day-picker button.active { background: var(--brand-indigo); color: #ffffff; border-color: var(--brand-indigo); }
 .day-picker input[type="date"] { width: auto; min-height: 2.6rem; }
+
+/* Eat here / take away / all tables, the first thing the owner reads */
+.service-split { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.7rem; }
+.split {
+  display: grid;
+  gap: 0.15rem;
+  border-radius: 1rem;
+  padding: 1rem 1.1rem;
+  background: var(--ink-950);
+  border: 1px solid var(--line);
+}
+.split strong { font-size: 2.1rem; letter-spacing: -0.03em; color: var(--brand-indigo); }
+.split.split-here { border-left: 6px solid var(--brand-indigo); }
+.split.split-togo { border-left: 6px solid var(--accent); }
+.split.split-all { background: var(--brand-indigo); border-color: var(--brand-indigo); }
+.split.split-all strong, .split.split-all .kpi-label, .split.split-all .kpi-hint { color: #ffffff; }
+@media (max-width: 700px) { .service-split { grid-template-columns: 1fr; } }

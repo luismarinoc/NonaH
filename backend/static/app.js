@@ -325,13 +325,24 @@ function setupScreen() {
       return figure;
     };
     kpis.append(
-      kpi(data.is_today ? "Vendido hoy" : "Vendido", money(totals.sold_total || 0), (totals.closed_count || 0) + " cuentas cerradas", "good"),
       kpi("Ticket promedio", money(totals.average_ticket || 0), "por cuenta cerrada"),
       ...(data.is_today ? [kpi("En mesa ahora", money(totals.open_total || 0), (totals.open_count || 0) + " mesas abiertas", "live")] : []),
-      kpi("Para llevar", String(totals.takeaway_count || 0), data.is_today ? "cuentas cerradas hoy" : "cuentas cerradas"),
       kpi("Anuladas", String(totals.cancelled_count || 0), "no suman al total", "muted"),
     );
     box.append(kpis);
+
+    // The three figures the owner reads first: eaten here, to go, all tables.
+    const tables = (count) => count + (count === 1 ? " mesa" : " mesas");
+    const split = node("div", "service-split");
+    const part = (label, amount, count, tone) => {
+      const figure = node("div", "split split-" + tone);
+      figure.append(node("span", "kpi-label", label), node("strong", "", money(amount || 0)), node("span", "kpi-hint", tables(count || 0)));
+      split.append(figure);
+    };
+    part("Comer en el local", totals.dine_in_total, totals.dine_in_count, "here");
+    part("Para llevar", totals.takeaway_total, totals.takeaway_count, "togo");
+    part("Total de mesas", totals.sold_total, totals.closed_count, "all");
+    box.insertBefore(split, kpis);
 
     const grid = node("div", "branch-grid");
     const best = Math.max(1, ...(data.branches || []).map((row) => row.sold_total || 0));
@@ -356,7 +367,8 @@ function setupScreen() {
       stat("Ticket promedio", money(row.average_ticket));
       if (data.is_today) stat("Abiertas", row.open_count + " · " + money(row.open_total));
       stat("Anuladas", String(row.cancelled_count));
-      stat("Para llevar", String(row.takeaway_count));
+      stat("Comer en el local", money(row.dine_in_total) + " · " + tables(row.dine_in_count));
+      stat("Para llevar", money(row.takeaway_total) + " · " + tables(row.takeaway_count));
       const best3 = (row.top_products || []).map((entry) => entry.quantity + " × " + entry.name).join(" · ");
       tile.append(top, bar, stats, node("p", "branch-top-products", best3 ? "Más vendido: " + best3 : (data.is_today ? "Todavía sin ventas hoy" : "Sin ventas ese día")));
       if (branch) tile.onclick = () => localHome(item.company, branch);
