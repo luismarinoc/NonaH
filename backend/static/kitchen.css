@@ -1,6 +1,46 @@
 :root {
-  color: #faf7f2;
-  background: #1c1917;
+  /* Brand */
+  --brand-indigo: #142950;
+  --brand-stone: #B8BECB;
+  --brand-vermilion: #E93D0D;
+
+  /* Surfaces, darkest to lightest, all derived from Deep Indigo */
+  --ink-950: #081329;
+  --ink-900: #0d1c3b;
+  --ink-850: #142950;
+  --ink-800: #1a335f;
+  --ink-750: #213d6f;
+  --ink-700: #2a4880;
+  --line: #2d4777;
+  --line-strong: #4a6398;
+
+  /* Text */
+  --text: #f4f6fa;
+  --stone-100: #e7eaf0;
+  --stone-200: #d3d8e1;
+  --stone: #B8BECB;
+  --muted: #95a0b6;
+
+  /* Action */
+  --accent: #E93D0D;
+  --accent-hover: #ff4f1f;
+  --accent-soft: rgb(233 61 13 / 0.18);
+  --accent-text: #ff9a78;
+  --on-accent: #ffffff;
+
+  /* Status */
+  --ok: #2fae78;
+  --ok-text: #7fe0b1;
+  --warn: #f2a93b;
+  --danger: #c2321d;
+  --danger-text: #ffb3a3;
+  --info: #8fb4ff;
+  --violet: #c3a6ff;
+}
+
+:root {
+  color: var(--text);
+  background: var(--ink-900);
   font-family: "Avenir Next", "Segoe UI", sans-serif;
   font-size: 22px;
 }
@@ -10,7 +50,7 @@ body { margin: 0; }
 main { max-width: 70rem; margin: auto; padding: 1.5rem; }
 h1 { font-size: 2.5rem; }
 ul { list-style: none; padding: 0; display: grid; gap: 1rem; }
-li { padding: 1.25rem; border: 1px solid #78716c; border-radius: 0.75rem; }
-.table { display: block; color: #fbbf24; font-size: 1.25rem; }
+li { padding: 1.25rem; border: 1px solid var(--muted); border-radius: 0.75rem; }
+.table { display: block; color: var(--accent); font-size: 1.25rem; }
 .item { display: block; font-size: 2rem; font-weight: 700; }
-#status { color: #d6d3d1; }
+#status { color: var(--stone-200); }
