@@ -584,3 +584,28 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   white-space: nowrap;
 }
 .tables-zone .open-bills button.late .arrival { top: calc(50% + 0.7rem); }
+
+/* Admin table history */
+.now-tools { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.now-tools .now-toggle { flex: 1 1 auto; }
+.history { gap: 0.25rem; }
+.history-summary { display: grid; gap: 0.1rem; font-size: 0.82rem; color: var(--stone-200); margin-bottom: 0.2rem; }
+.history-row {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 0.15rem 0.5rem;
+  font-size: 0.82rem;
+  padding: 0.3rem 0.45rem;
+  border-left: 3px solid var(--line-strong);
+  background: var(--ink-850);
+  border-radius: 0.4rem;
+}
+.history-at { color: var(--muted); font-variant-numeric: tabular-nums; }
+.history-detail { grid-column: 1 / -1; color: var(--stone-200); }
+.history-detail:empty { display: none; }
+.history-row.close { border-left-color: var(--ok); }
+.history-row.cancel { border-left-color: var(--danger); }
+.history-row.reopen { border-left-color: var(--violet); }
+.history-row.open { border-left-color: var(--info); }
+.now-grid { align-items: start; }
+.now-tile { align-content: start; }

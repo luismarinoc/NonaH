@@ -116,6 +116,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/bills/{id}/cancel", post(cancel_bill))
         .route("/api/v1/bills/{id}/reopen", post(reopen_bill))
         .route("/api/v1/bills/{id}/service", post(set_service))
+        .route("/api/v1/bills/{id}/history", get(bill_history))
         .route("/api/v1/bills/{id}/operation", post(set_operation_number))
         .route("/api/v1/reports/day", get(day_report))
         .route("/api/v1/me", get(me))
@@ -2252,6 +2253,76 @@ async fn cancel_bill(
         }
         Err(_) => internal(),
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct HistoryEvent {
+    at: String,
+    user: String,
+    action: String,
+    detail: Option<String>,
+}
+
+/// Everything that happened to one table, oldest first, with date, time, and
+/// who did it. Admin only.
+async fn bill_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bill_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    let bill = sqlx::query_as::<_, (Option<String>, String, String, String, Option<String>, Option<String>, String)>(
+        "SELECT b.table_label, b.status, b.service, u.username,
+                to_char(b.created_at AT TIME ZONE br.timezone, 'DD-MM-YYYY HH24:MI:SS'),
+                to_char(b.closed_at AT TIME ZONE br.timezone, 'DD-MM-YYYY HH24:MI:SS'),
+                br.timezone
+         FROM bills b
+         JOIN branches br ON br.id = b.branch_id
+         JOIN users u ON u.id = b.created_by
+         WHERE b.id = $1",
+    )
+    .bind(bill_id)
+    .fetch_optional(&state.pool)
+    .await;
+    let Ok(Some((table_label, status, service, waiter, opened_at, closed_at, timezone))) = bill else {
+        return not_found();
+    };
+    let events = sqlx::query_as::<_, HistoryEvent>(
+        "SELECT to_char(e.created_at AT TIME ZONE $2, 'DD-MM-YYYY HH24:MI:SS') AS at,
+                u.username AS user, e.action, e.reason AS detail
+         FROM audit_events e
+         JOIN users u ON u.id = e.actor_user_id
+         WHERE e.object_type = 'bill' AND e.object_id = $1
+         ORDER BY e.created_at, e.id",
+    )
+    .bind(bill_id)
+    .bind(&timezone)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(events) = events else {
+        return internal();
+    };
+    Json(json!({
+        "id": bill_id,
+        "table_label": table_label,
+        "status": status,
+        "service": service,
+        "waiter": waiter,
+        "opened_at": opened_at,
+        "closed_at": closed_at,
+        "events": events.iter().map(|event| json!({
+            "at": event.at,
+            "user": event.user,
+            "action": event.action,
+            "detail": event.detail
+        })).collect::<Vec<_>>()
+    }))
+    .into_response()
 }
 
 async fn get_bill(

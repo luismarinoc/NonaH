@@ -1398,3 +1398,60 @@ async fn an_operation_number_cannot_repeat_in_the_same_branch() {
     assert_eq!(closed, StatusCode::OK, "{body}");
     assert_eq!(body["operation_number"], "4821");
 }
+
+#[tokio::test]
+async fn the_admin_reads_a_table_history_with_date_time_and_user() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let id = open_with_line(&app, &waiter, &burger, "Mesa 1").await;
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
+    assert_eq!(closed, StatusCode::OK);
+    let (reopened, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/reopen"), Some(&admin), Some(json!({}))).await;
+    assert_eq!(reopened, StatusCode::OK);
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({"operation_number": "5512"}))).await;
+    assert_eq!(closed, StatusCode::OK);
+
+    let history = format!("/api/v1/bills/{id}/history");
+    let (denied, _) = call(&app, "GET", &history, Some(&waiter), None).await;
+    assert_eq!(denied, StatusCode::FORBIDDEN);
+    let missing = "00000000-0000-0000-0000-000000000000";
+    let (status, _) = call(&app, "GET", &format!("/api/v1/bills/{missing}/history"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, body) = call(&app, "GET", &history, Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["table_label"], "Mesa 1");
+    assert_eq!(body["waiter"], "garzon");
+    assert_eq!(body["status"], "closed");
+    let stamp = |value: &Value| {
+        let text = value.as_str().unwrap_or("");
+        text.len() >= 16 && text.as_bytes()[2] == b'-' && text.as_bytes()[5] == b'-' && text.contains(':')
+    };
+    assert!(stamp(&body["opened_at"]), "{body}");
+    assert!(stamp(&body["closed_at"]), "{body}");
+    let events = body["events"].as_array().unwrap();
+    let steps: Vec<(&str, &str)> = events
+        .iter()
+        .map(|event| {
+            assert!(stamp(&event["at"]), "{event}");
+            (event["action"].as_str().unwrap(), event["user"].as_str().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        vec![
+            ("bill.open", "garzon"),
+            ("bill.line_add", "garzon"),
+            ("bill.close", "garzon"),
+            ("bill.reopen", "admin"),
+            ("bill.close", "garzon"),
+        ]
+    );
+    assert_eq!(events[2]["detail"], "Total $3.500 · Op. 4821");
+    assert_eq!(events[4]["detail"], "Total $3.500 · Op. 5512");
+}

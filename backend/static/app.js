@@ -1,5 +1,19 @@
 const app = document.querySelector("#app");
 
+// One Spanish name per table action, shared by the day log and the history.
+const ACTION_LABELS = {
+  "bill.open": "Abrió mesa",
+  "bill.line_add": "Agregó",
+  "bill.line_remove": "Sacó",
+  "bill.line_quantity": "Cambió cantidad",
+  "bill.line_note": "Corrigió",
+  "bill.service": "Cambió servicio",
+  "bill.close": "Cerró",
+  "bill.cancel": "Anuló",
+  "bill.reopen": "Reabrió",
+  "bill.operation": "Agregó Nº",
+};
+
 async function api(method, path, body) {
   const response = await fetch(path, {
     method,
@@ -526,7 +540,46 @@ function setupScreen() {
             detail.replaceChildren(el("p", "error", error.message));
           }
         };
-        tile.append(toggle, detail);
+        const historyBox = el("div", "now-detail history");
+        const historyButton = el("button", "now-toggle", "Historial");
+        historyButton.type = "button";
+        historyButton.setAttribute("aria-expanded", "false");
+        historyButton.onclick = async () => {
+          if (historyBox.childElementCount) {
+            historyBox.replaceChildren();
+            historyButton.textContent = "Historial";
+            historyButton.setAttribute("aria-expanded", "false");
+            return;
+          }
+          try {
+            const record = await api("GET", "/api/v1/bills/" + bill.id + "/history");
+            historyBox.replaceChildren();
+            const summary = el("div", "history-summary");
+            summary.append(el("span", "", "Abrió " + (record.opened_at || "") + " · " + record.waiter));
+            summary.append(el("span", "", record.closed_at ? "Cerró " + record.closed_at : "Todavía abierta"));
+            historyBox.append(summary);
+            if ((record.events || []).length === 0) {
+              historyBox.append(el("p", "empty", "Sin movimientos registrados (anteriores al registro)."));
+            }
+            for (const event of record.events || []) {
+              const row = el("div", "history-row " + event.action.replace("bill.", ""));
+              row.append(
+                el("span", "history-at", event.at),
+                el("strong", "", event.user),
+                el("span", "", ACTION_LABELS[event.action] || event.action),
+                el("span", "history-detail", event.detail || ""),
+              );
+              historyBox.append(row);
+            }
+            historyButton.textContent = "Ocultar historial";
+            historyButton.setAttribute("aria-expanded", "true");
+          } catch (error) {
+            historyBox.replaceChildren(el("p", "error", error.message));
+          }
+        };
+        const tools = el("div", "now-tools");
+        tools.append(toggle, historyButton);
+        tile.append(tools, detail, historyBox);
         if (status === "closed") {
           const reopen = el("button", "back", "Reabrir mesa");
           reopen.type = "button";
@@ -574,15 +627,7 @@ function setupScreen() {
       moves.append(el("p", "error", error.message));
       return;
     }
-    const labels = {
-      "bill.open": "Abrió mesa",
-      "bill.line_add": "Agregó",
-      "bill.line_remove": "Sacó",
-      "bill.close": "Cerró",
-      "bill.cancel": "Anuló",
-      "bill.reopen": "Reabrió",
-      "bill.operation": "Agregó Nº",
-    };
+    const labels = ACTION_LABELS;
     const waiters = [...new Set(events.map((event) => event.waiter))].sort();
     const filters = el("div", "categories");
     const list = el("div", "moves");
