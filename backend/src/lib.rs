@@ -1598,18 +1598,40 @@ async fn disable_branch(
         Ok(tx) => tx,
         Err(_) => return internal(),
     };
-    let row = sqlx::query_as::<_, (Uuid,)>(
-        "UPDATE branches SET status = 'disabled'
-         WHERE id = $1 AND status = 'active'
-         RETURNING company_id",
-    )
-    .bind(id)
-    .fetch_optional(&mut *tx)
-    .await;
-    let Ok(Some((company_id,))) = row else {
-        return not_found();
-    };
-    let _ = sqlx::query(
+    // The lock holds back new bills, which reference the branch, while we look.
+    let found = sqlx::query_scalar::<_, Uuid>("SELECT id FROM branches WHERE id = $1 AND status = 'active' FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await;
+    match found {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_found(),
+        Err(_) => return internal(),
+    }
+    let open = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM bills WHERE branch_id = $1 AND status = 'open')")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await;
+    match open {
+        Ok(false) => {}
+        Ok(true) => {
+            return error_response(
+                StatusCode::CONFLICT,
+                "BRANCH_HAS_OPEN_BILLS",
+                "Close or cancel its open tables first",
+            )
+        }
+        Err(_) => return internal(),
+    }
+    // Its sales stay. The code is given up so the name can be used again.
+    let disabled = sqlx::query("UPDATE branches SET status = 'disabled', code = id::text WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await;
+    if disabled.is_err() {
+        return internal();
+    }
+    let contexts = sqlx::query(
         "UPDATE user_operational_contexts
          SET version = version + 1, updated_at = now()
          WHERE branch_id = $1",
@@ -1617,7 +1639,10 @@ async fn disable_branch(
     .bind(id)
     .execute(&mut *tx)
     .await;
-    let _ = sqlx::query(
+    if contexts.is_err() {
+        return internal();
+    }
+    let sessions = sqlx::query(
         "UPDATE sessions SET revoked_at = now()
          WHERE user_id IN (
             SELECT user_id FROM user_operational_contexts WHERE branch_id = $1
@@ -1626,10 +1651,12 @@ async fn disable_branch(
     .bind(id)
     .execute(&mut *tx)
     .await;
+    if sessions.is_err() {
+        return internal();
+    }
     if tx.commit().await.is_err() {
         return internal();
     }
-    let _ = company_id;
     Json(json!({ "disabled": true })).into_response()
 }
 

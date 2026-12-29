@@ -1125,6 +1125,8 @@ fn branches_are_renamed_and_created_in_their_own_maintenance_screen() {
     for kept in ["address: branch.address", "phone: branch.phone", "timezone: branch.timezone"] {
         assert!(screen.contains(kept), "{kept}");
     }
+    assert!(screen.contains("\"/api/v1/branches/\" + branch.id + \"/disable\""));
+    assert!(screen.contains("remove.textContent = \"¿Seguro? Eliminar\";"));
     // Address, phone and time zone are still reachable, from here only.
     assert!(screen.contains("branchDataScreen(item, branch)"));
 

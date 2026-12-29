@@ -2845,3 +2845,43 @@ async fn the_company_menu_is_read_and_priced_without_naming_a_branch() {
     let (_, after) = call(&app, "GET", &menu, Some(&admin), None).await;
     assert_eq!(after, listed);
 }
+
+#[tokio::test]
+async fn a_branch_is_deleted_only_without_open_tables_and_its_name_is_free_again() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let home = branch(&app, &admin, &company, "S01").await;
+    let item = product(&app, &admin, &company, &home, "Item", 100).await;
+    let waiter = waiter(&app, &admin, &company, &home, "ana").await;
+    let bill = open_with_line(&app, &waiter, &item, "Mesa 1").await;
+    let path = format!("/api/v1/branches/{home}/disable");
+    let list = format!("/api/v1/companies/{company}/branches");
+
+    let (status, body) = call(&app, "POST", &path, Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // An open table would be left with nobody able to charge it.
+    let (status, body) = call(&app, "POST", &path, Some(&admin), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(code(&body), Some("BRANCH_HAS_OPEN_BILLS"));
+    let (_, branches) = call(&app, "GET", &list, Some(&admin), None).await;
+    assert_eq!(branches[0]["code"], "S01");
+    let (status, _) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "a refusal leaves people working");
+
+    send_existing_draft(&app, &waiter, &bill).await;
+    let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/close"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = call(&app, "POST", &path, Some(&admin), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, branches) = call(&app, "GET", &list, Some(&admin), None).await;
+    assert_eq!(branches, json!([]));
+    let (status, _) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // The same name starts over as a new, empty branch.
+    let again = branch(&app, &admin, &company, "S01").await;
+    assert_ne!(again, home);
+}

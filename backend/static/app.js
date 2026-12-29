@@ -63,6 +63,7 @@ async function api(method, path, body) {
       "Ask an administrator to reopen this bill": "Pasaron más de 10 minutos. Pedile al administrador que la reabra.",
       "That number is not stored": "Ese número no se guarda. Escribí solo el número de operación de la máquina.",
       "This bill already has an operation number": "Esta mesa ya tiene número de operación.",
+      "Close or cancel its open tables first": "Esa sucursal tiene mesas abiertas. Cerralas o cancelalas antes de eliminarla.",
       "Password is too short": "La clave es muy corta: usá al menos 12 caracteres.",
       "Write the operation number": "Escribí el número de operación.",
       "That operation number is already used by another table": "Ese número de operación ya está usado en otra mesa. Revisalo en el comprobante.",
@@ -1212,7 +1213,29 @@ function setupScreen() {
           showError(error);
         }
       };
-      actions.append(save, more);
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "back";
+      remove.textContent = "Eliminar";
+      remove.setAttribute("aria-label", "Eliminar " + branch.name);
+      let sure = false;
+      remove.onclick = async () => {
+        if (!sure) {
+          sure = true;
+          remove.textContent = "¿Seguro? Eliminar";
+          remove.setAttribute("aria-label", "Confirmar: eliminar " + branch.name);
+          meta.textContent = "No se puede deshacer: sus ventas quedan guardadas, pero no se van a ver más acá.";
+          return;
+        }
+        try {
+          await api("POST", "/api/v1/branches/" + branch.id + "/disable", {});
+          await loadBranches(item);
+          showOk("Sucursal " + branch.name + " eliminada.");
+        } catch (error) {
+          showError(error);
+        }
+      };
+      actions.append(save, more, remove);
       row.append(info, actions);
       box.append(row);
     }

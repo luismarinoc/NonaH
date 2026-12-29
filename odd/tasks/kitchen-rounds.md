@@ -94,6 +94,9 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
   Check: the start screen button reads Sucursal and opens a screen that renames and creates branches; the branch menu has no Datos de la sucursal; address, phone and time zone, edited only there, open from Más datos in the new screen; a rename keeps them.
 - S17. "en la sección de usuario, poder cambiar la clave del usuario por si se le olvidó al usuario la clave. Que el administrador solo pueda cambiar la clave."
   Check: Cambiar clave in Usuarios sets a temporary password that the person replaces on entry; it closes their sessions and lifts the lock left by failed tries; anyone but the administrator gets 403 and a refusal changes nothing.
+- S18. "Necesito poder eliminar las sucursales."
+  Check: Eliminar in the Sucursal screen asks once more and removes the branch from every list; with open tables it is refused (409 `BRANCH_HAS_OPEN_BILLS`) and nothing changes; its sales stay stored and its name can be used again.
+- T21 [S18] parent — reuses `POST /api/v1/branches/{id}/disable`. RED: 200 with an open table.
 - T20 [S17] parent — `POST /api/v1/users/{id}/password`, audited as `auth.password_reset`. RED: 404 on the route and the missing button.
 - T19 [S16] parent — RED: the old button and menu entry.
 - T18 [S15] parent — RED: Personal offering a form.
