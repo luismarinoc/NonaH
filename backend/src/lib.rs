@@ -1950,6 +1950,23 @@ async fn set_price(
 struct OpenBillBody {
     table_label: Option<String>,
     service: Option<String>,
+    branch_id: Option<Uuid>,
+}
+
+/// Who a table action runs as. A waiter acts on their own tables in their live
+/// branch. The admin acts on any table as if its waiter did, so the existing
+/// owner checks keep holding, while audit events still name the admin.
+async fn bill_actor(state: &AppState, actor: &Actor, bill_id: Uuid) -> Option<(Uuid, Uuid, Uuid)> {
+    if actor.is_platform_admin {
+        return sqlx::query_as::<_, (Uuid, Uuid, Uuid)>("SELECT company_id, branch_id, created_by FROM bills WHERE id = $1")
+            .bind(bill_id)
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten();
+    }
+    let (company_id, branch_id) = live_context(state, actor).await?;
+    Some((company_id, branch_id, actor.user_id))
 }
 
 async fn open_bill(
@@ -1960,8 +1977,22 @@ async fn open_bill(
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
-    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
-        return revoked();
+    let scope = if actor.is_platform_admin {
+        let Some(branch_id) = body.branch_id else {
+            return error_response(StatusCode::BAD_REQUEST, "BRANCH_REQUIRED", "Choose the branch for this table");
+        };
+        sqlx::query_scalar::<_, Uuid>("SELECT company_id FROM branches WHERE id = $1 AND status = 'active'")
+            .bind(branch_id)
+            .fetch_optional(&state.pool)
+            .await
+            .ok()
+            .flatten()
+            .map(|company_id| (company_id, branch_id))
+    } else {
+        live_context(&state, &actor).await
+    };
+    let Some((company_id, branch_id)) = scope else {
+        return if actor.is_platform_admin { not_found() } else { revoked() };
     };
     let Some(service) = service_value(body.service.as_deref()) else {
         return error_response(StatusCode::BAD_REQUEST, "INVALID_SERVICE", "Service must be dine_in or takeaway");
@@ -2006,8 +2037,8 @@ async fn add_line(
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
-    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
-        return revoked();
+    let Some((company_id, branch_id, owner)) = bill_actor(&state, &actor, bill_id).await else {
+        return if actor.is_platform_admin { not_found() } else { revoked() };
     };
     if body.quantity <= 0 {
         return error_response(StatusCode::BAD_REQUEST, "INVALID_QUANTITY", "Quantity must be positive");
@@ -2022,7 +2053,7 @@ async fn add_line(
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
-    .bind(actor.user_id)
+    .bind(owner)
     .fetch_optional(&state.pool)
     .await;
     let Ok(Some((status,))) = bill else {
@@ -2081,8 +2112,8 @@ async fn remove_line(
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
-    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
-        return revoked();
+    let Some((company_id, branch_id, owner)) = bill_actor(&state, &actor, bill_id).await else {
+        return if actor.is_platform_admin { not_found() } else { revoked() };
     };
     let open = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(
@@ -2093,7 +2124,7 @@ async fn remove_line(
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
-    .bind(actor.user_id)
+    .bind(owner)
     .fetch_one(&state.pool)
     .await
     .unwrap_or(false);
@@ -2150,8 +2181,8 @@ async fn set_line_note(
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
-    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
-        return revoked();
+    let Some((company_id, branch_id, owner)) = bill_actor(&state, &actor, bill_id).await else {
+        return if actor.is_platform_admin { not_found() } else { revoked() };
     };
     let note = body.note.as_deref().unwrap_or("").trim().to_string();
     if note.chars().count() > 80 {
@@ -2166,7 +2197,7 @@ async fn set_line_note(
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
-    .bind(actor.user_id)
+    .bind(owner)
     .fetch_optional(&mut *tx)
     .await;
     let Ok(Some(status)) = status else {
@@ -2251,8 +2282,8 @@ async fn set_line_quantity(
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
-    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
-        return revoked();
+    let Some((company_id, branch_id, owner)) = bill_actor(&state, &actor, bill_id).await else {
+        return if actor.is_platform_admin { not_found() } else { revoked() };
     };
     if !(0..=MAX_LINE_QUANTITY).contains(&body.quantity) {
         return error_response(StatusCode::BAD_REQUEST, "INVALID_QUANTITY", "Quantity must be between 0 and 99");
@@ -2263,7 +2294,7 @@ async fn set_line_quantity(
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
-    .bind(actor.user_id)
+    .bind(owner)
     .fetch_optional(&state.pool)
     .await;
     let Ok(Some(status)) = status else {
@@ -2344,8 +2375,8 @@ async fn close_bill(
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
-    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
-        return revoked();
+    let Some((company_id, branch_id, owner)) = bill_actor(&state, &actor, bill_id).await else {
+        return if actor.is_platform_admin { not_found() } else { revoked() };
     };
     let current = sqlx::query_as::<_, (String, Option<String>)>(
         "SELECT status, operation_number FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4",
@@ -2353,7 +2384,7 @@ async fn close_bill(
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
-    .bind(actor.user_id)
+    .bind(owner)
     .fetch_optional(&state.pool)
     .await;
     let Ok(Some((status, stored_number))) = current else {
@@ -2398,7 +2429,7 @@ async fn close_bill(
     .bind(company_id)
     .bind(branch_id)
     .bind(operation_number.as_deref())
-    .bind(actor.user_id)
+    .bind(owner)
     .execute(&state.pool)
     .await;
     let updated = match updated {
@@ -2623,8 +2654,8 @@ async fn set_service(
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
-    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
-        return revoked();
+    let Some((company_id, branch_id, owner)) = bill_actor(&state, &actor, bill_id).await else {
+        return if actor.is_platform_admin { not_found() } else { revoked() };
     };
     let Some(service) = body.service.as_deref().and_then(|value| service_value(Some(value))) else {
         return error_response(StatusCode::BAD_REQUEST, "INVALID_SERVICE", "Service must be dine_in or takeaway");
@@ -2635,7 +2666,7 @@ async fn set_service(
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
-    .bind(actor.user_id)
+    .bind(owner)
     .fetch_optional(&state.pool)
     .await;
     let Ok(Some((status, before))) = current else {
@@ -2787,8 +2818,8 @@ async fn cancel_bill(
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
-    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
-        return revoked();
+    let Some((company_id, branch_id, owner)) = bill_actor(&state, &actor, bill_id).await else {
+        return if actor.is_platform_admin { not_found() } else { revoked() };
     };
     let updated = sqlx::query_scalar::<_, String>(
         "UPDATE bills b SET status = 'cancelled'
@@ -2800,7 +2831,7 @@ async fn cancel_bill(
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
-    .bind(actor.user_id)
+    .bind(owner)
     .fetch_optional(&state.pool)
     .await;
     match updated {
@@ -2818,7 +2849,7 @@ async fn cancel_bill(
             .bind(bill_id)
             .bind(company_id)
             .bind(branch_id)
-            .bind(actor.user_id)
+            .bind(owner)
             .fetch_optional(&state.pool)
             .await;
             match status {
@@ -3115,12 +3146,37 @@ struct BranchChoice {
     role: String,
 }
 
-async fn catalog(State(state): State<AppState>, headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+struct BranchQuery {
+    branch_id: Option<Uuid>,
+}
+
+/// The admin works without a live branch, so screens that act for a branch
+/// name it; a waiter always uses their live branch.
+async fn branch_scope(state: &AppState, actor: &Actor, requested: Option<Uuid>) -> Result<(Uuid, Uuid), Response> {
+    if actor.is_platform_admin {
+        let Some(branch_id) = requested else {
+            return Err(error_response(StatusCode::BAD_REQUEST, "BRANCH_REQUIRED", "Choose the branch"));
+        };
+        let company = sqlx::query_scalar::<_, Uuid>("SELECT company_id FROM branches WHERE id = $1 AND status = 'active'")
+            .bind(branch_id)
+            .fetch_optional(&state.pool)
+            .await;
+        return match company {
+            Ok(Some(company_id)) => Ok((company_id, branch_id)),
+            _ => Err(not_found()),
+        };
+    }
+    live_context(state, actor).await.ok_or_else(revoked)
+}
+
+async fn catalog(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<BranchQuery>) -> Response {
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
-    let Some((company_id, _branch)) = live_context(&state, &actor).await else {
-        return revoked();
+    let (company_id, _branch) = match branch_scope(&state, &actor, query.branch_id).await {
+        Ok(scope) => scope,
+        Err(response) => return response,
     };
     let rows = sqlx::query_as::<_, CatalogItem>(
         "SELECT p.id, p.name, p.price AS amount, p.category, p.category_sort, p.removables, p.choices,
@@ -3163,25 +3219,29 @@ struct CatalogItem {
     priced: bool,
 }
 
-async fn open_bills(State(state): State<AppState>, headers: HeaderMap) -> Response {
+async fn open_bills(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<BranchQuery>) -> Response {
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
-    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
-        return revoked();
+    let (company_id, branch_id) = match branch_scope(&state, &actor, query.branch_id).await {
+        Ok(scope) => scope,
+        Err(response) => return response,
     };
+    // The admin sees every open table of the branch; a waiter only their own.
+    let only_owner = if actor.is_platform_admin { None } else { Some(actor.user_id) };
     let rows = sqlx::query_as::<_, OpenBill>(
-        "SELECT b.id, b.table_label, b.service, COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total,
+        "SELECT b.id, b.table_label, b.service, u.username AS waiter, COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total,
                 floor(extract(epoch FROM now() - b.created_at) / 60)::int AS minutes_open
          FROM bills b
+         JOIN users u ON u.id = b.created_by
          LEFT JOIN bill_lines bl ON bl.bill_id = b.id
-         WHERE b.company_id = $1 AND b.branch_id = $2 AND b.created_by = $3 AND b.status = 'open'
-         GROUP BY b.id
+         WHERE b.company_id = $1 AND b.branch_id = $2 AND ($3::uuid IS NULL OR b.created_by = $3) AND b.status = 'open'
+         GROUP BY b.id, u.username
          ORDER BY (lower(btrim(COALESCE(b.table_label, ''))) = 'mostrador') DESC, b.created_at, b.id",
     )
     .bind(company_id)
     .bind(branch_id)
-    .bind(actor.user_id)
+    .bind(only_owner)
     .fetch_all(&state.pool)
     .await;
     let Ok(rows) = rows else {
@@ -3191,6 +3251,7 @@ async fn open_bills(State(state): State<AppState>, headers: HeaderMap) -> Respon
         "id": row.id,
         "table_label": row.table_label,
         "service": row.service,
+        "waiter": row.waiter,
         "total": row.total,
         "minutes_open": row.minutes_open
     })).collect::<Vec<_>>()))
@@ -3202,6 +3263,7 @@ struct OpenBill {
     id: Uuid,
     table_label: Option<String>,
     service: String,
+    waiter: String,
     total: i64,
     minutes_open: i32,
 }
