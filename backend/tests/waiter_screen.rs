@@ -432,6 +432,15 @@ async fn admin_sees_an_existing_local_and_a_waiter_cannot_read_its_day() {
         assert!(added.is_success(), "{line}");
         ids.push(id);
     }
+    let (sent, sent_body, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{}/send", ids[1]),
+        Some(&waiter),
+        None,
+    )
+    .await;
+    assert_eq!(sent, StatusCode::OK, "{sent_body}");
     let (closed, closed_body, _) = call(
         &app,
         "POST",

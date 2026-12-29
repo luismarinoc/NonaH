@@ -257,6 +257,16 @@ async fn product(app: &axum::Router, admin: &str, company: &str, branch: &str, n
     id
 }
 
+// Existing closing scenarios first send their draft, as the real waiter now must.
+async fn send_existing_draft(app: &axum::Router, owner: &str, bill_id: &str) {
+    let (status, bill) = call(app, "GET", &format!("/api/v1/bills/{bill_id}"), Some(owner), None).await;
+    assert_eq!(status, StatusCode::OK, "{bill}");
+    if bill["status"] == "open" && bill["lines"].as_array().unwrap().iter().any(|line| line["sent"] == false) {
+        let (status, body) = call(app, "POST", &format!("/api/v1/bills/{bill_id}/send"), Some(owner), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+}
+
 #[tokio::test]
 async fn waiter_closes_a_bill_and_the_day_shows_quantities_and_total() {
     let _guard = lock().lock().await;
@@ -298,6 +308,7 @@ async fn waiter_closes_a_bill_and_the_day_shows_quantities_and_total() {
     .await;
     assert_eq!(line, StatusCode::OK);
 
+    send_existing_draft(&app, &waiter, &bill_id).await;
     let (closed, closed_body) = call(
         &app,
         "POST",
@@ -358,6 +369,7 @@ async fn a_second_table_counts_separately_after_the_first_is_closed() {
             Some(json!({"product_id": burger, "quantity": 1})),
         )
         .await;
+        send_existing_draft(&app, &waiter, &id).await;
         let (closed, body) = call(
             &app,
             "POST",
@@ -615,6 +627,7 @@ async fn voiding_a_closed_bill_removes_it_from_the_day_and_another_waiter_cannot
         Some(json!({"product_id": item, "quantity": 1})),
     )
     .await;
+    send_existing_draft(&app, &owner, &id).await;
     let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&owner), Some(json!({}))).await;
     assert_eq!(closed, StatusCode::OK);
     let (_, before) = call(&app, "GET", "/api/v1/reports/day", Some(&owner), None).await;
@@ -752,6 +765,7 @@ async fn card_numbers_are_rejected_even_when_formatted_or_bill_is_closed() {
     assert_eq!(stored["status"], "open");
     assert!(stored["operation_number"].is_null());
 
+    send_existing_draft(&app, &waiter, &id).await;
     let (status, _) = call(&app, "POST", &uri, Some(&waiter), Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK);
     let (status, body) = call(
@@ -881,6 +895,7 @@ async fn a_waiter_reopens_within_ten_minutes_then_only_the_admin_and_old_codes_s
     assert_eq!(status, StatusCode::CONFLICT, "{error}");
     assert_eq!(code(&error), Some("BILL_NOT_CLOSED"));
 
+    send_existing_draft(&app, &waiter, &id).await;
     let (closed, _) = call(&app, "POST", &close, Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
     assert_eq!(closed, StatusCode::OK);
     let (hidden, _) = call(&app, "POST", &reopen, Some(&other), Some(json!({}))).await;
@@ -951,6 +966,7 @@ async fn a_bill_closed_without_a_number_gets_it_later_only_once() {
     assert_eq!(status, StatusCode::CONFLICT, "{error}");
     assert_eq!(code(&error), Some("BILL_NOT_CLOSED"));
 
+    send_existing_draft(&app, &waiter, &id).await;
     let (closed, body) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
     assert_eq!(closed, StatusCode::OK, "{body}");
     assert_eq!(body["operation_number"], Value::Null);
@@ -1011,8 +1027,10 @@ async fn todays_closed_bills_show_their_number_time_and_whether_the_waiter_can_s
     let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
     let recent = open_with_line(&app, &waiter, &burger, "Mesa 1").await;
     let old = open_with_line(&app, &waiter, &burger, "Mesa 2").await;
+    send_existing_draft(&app, &waiter, &recent).await;
     let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{recent}/close"), Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
     assert_eq!(closed, StatusCode::OK);
+    send_existing_draft(&app, &waiter, &old).await;
     let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{old}/close"), Some(&waiter), Some(json!({}))).await;
     assert_eq!(closed, StatusCode::OK);
     age_closing(&old, 11).await;
@@ -1071,6 +1089,7 @@ async fn the_admin_sees_every_waiter_action_on_tables_and_a_waiter_cannot() {
     )
     .await;
     assert_eq!(removed, StatusCode::OK);
+    send_existing_draft(&app, &waiter, &id).await;
     let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
     assert_eq!(closed, StatusCode::OK);
     let (reopened, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/reopen"), Some(&waiter), Some(json!({}))).await;
@@ -1109,6 +1128,7 @@ async fn the_admin_sees_every_waiter_action_on_tables_and_a_waiter_cannot() {
         ("bill.open", "Mesa 1", ""),
         ("bill.line_add", "Mesa 1", "2 × Hamburguesa (Sin tomate)"),
         ("bill.line_remove", "Mesa 1", "1 × Hamburguesa (Sin tomate)"),
+        ("bill.send", "Mesa 1", "Round 1 · 1 lines"),
         ("bill.close", "Mesa 1", "Total $3.500 · Op. 4821"),
         ("bill.reopen", "Mesa 1", "Tenía Op. 4821"),
         ("bill.close", "Mesa 1", "Total $3.500 · sin Nº de operación"),
@@ -1125,7 +1145,7 @@ async fn the_admin_sees_every_waiter_action_on_tables_and_a_waiter_cannot() {
 
     let (_, all) = call(&app, "GET", &events, Some(&admin), None).await;
     let all = all.as_array().unwrap();
-    assert_eq!(all.len(), 11);
+    assert_eq!(all.len(), 12);
     assert_eq!(all[0]["waiter"], "otro");
     assert_eq!(all[0]["action"], "bill.open");
     assert_eq!(all[0]["table_label"], "Mesa 3");
@@ -1184,6 +1204,7 @@ async fn a_waiter_sets_a_line_quantity_directly() {
     )
     .await;
     let line = bill["lines"][0]["id"].as_str().unwrap().to_string();
+    send_existing_draft(&app, &waiter, &id).await;
     let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
     assert_eq!(closed, StatusCode::OK);
     let (status, error) = call(
@@ -1282,6 +1303,7 @@ async fn each_order_is_marked_for_here_or_to_go_and_can_change_while_open() {
     assert_eq!(bill["service"], "takeaway");
 
     let _ = call(&app, "POST", &format!("/api/v1/bills/{id}/lines"), Some(&waiter), Some(json!({"product_id": burger, "quantity": 1}))).await;
+    send_existing_draft(&app, &waiter, &id).await;
     let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
     assert_eq!(closed, StatusCode::OK);
     let (late, error) = call(&app, "POST", &service, Some(&waiter), Some(json!({"service": "dine_in"}))).await;
@@ -1352,6 +1374,7 @@ async fn a_waiter_corrects_what_was_removed_from_a_line() {
     assert_eq!(body["total"], json!(10500));
 
     let merged = lines[0]["id"].as_str().unwrap().to_string();
+    send_existing_draft(&app, &waiter, &id).await;
     let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
     assert_eq!(closed, StatusCode::OK);
     let (late, error) = call(
@@ -1401,10 +1424,12 @@ async fn an_operation_number_cannot_repeat_in_the_same_branch() {
     let first = open_with_line(&app, &waiter, &burger, "Mesa 1").await;
     let second = open_with_line(&app, &waiter, &burger, "Mesa 2").await;
     let third = open_with_line(&app, &waiter, &burger, "Mesa 3").await;
+    send_existing_draft(&app, &waiter, &first).await;
     let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{first}/close"), Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
     assert_eq!(closed, StatusCode::OK);
 
     for number in ["4821", " 4821 "] {
+        send_existing_draft(&app, &waiter, &second).await;
         let (status, error) = call(&app, "POST", &format!("/api/v1/bills/{second}/close"), Some(&waiter), Some(json!({"operation_number": number}))).await;
         assert_eq!(status, StatusCode::CONFLICT, "{error}");
         assert_eq!(code(&error), Some("OPERATION_NUMBER_TAKEN"));
@@ -1415,6 +1440,7 @@ async fn an_operation_number_cannot_repeat_in_the_same_branch() {
     assert_eq!(report["total"], json!(3500));
     assert_eq!(report["bill_count"], json!(1));
 
+    send_existing_draft(&app, &waiter, &third).await;
     let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{third}/close"), Some(&waiter), Some(json!({}))).await;
     assert_eq!(closed, StatusCode::OK);
     let (status, error) = call(&app, "POST", &format!("/api/v1/bills/{third}/operation"), Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
@@ -1424,6 +1450,7 @@ async fn an_operation_number_cannot_repeat_in_the_same_branch() {
     assert_eq!(still["operation_number"], Value::Null);
 
     let elsewhere = open_with_line(&app, &far, &far_burger, "Mesa 1").await;
+    send_existing_draft(&app, &far, &elsewhere).await;
     let (closed, body) = call(&app, "POST", &format!("/api/v1/bills/{elsewhere}/close"), Some(&far), Some(json!({"operation_number": "4821"}))).await;
     assert_eq!(closed, StatusCode::OK, "{body}");
 
@@ -1444,6 +1471,7 @@ async fn the_admin_reads_a_table_history_with_date_time_and_user() {
     let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
     let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
     let id = open_with_line(&app, &waiter, &burger, "Mesa 1").await;
+    send_existing_draft(&app, &waiter, &id).await;
     let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({"operation_number": "4821"}))).await;
     assert_eq!(closed, StatusCode::OK);
     let (reopened, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/reopen"), Some(&admin), Some(json!({}))).await;
@@ -1482,13 +1510,14 @@ async fn the_admin_reads_a_table_history_with_date_time_and_user() {
         vec![
             ("bill.open", "garzon"),
             ("bill.line_add", "garzon"),
+            ("bill.send", "garzon"),
             ("bill.close", "garzon"),
             ("bill.reopen", "admin"),
             ("bill.close", "garzon"),
         ]
     );
-    assert_eq!(events[2]["detail"], "Total $3.500 · Op. 4821");
-    assert_eq!(events[4]["detail"], "Total $3.500 · Op. 5512");
+    assert_eq!(events[3]["detail"], "Total $3.500 · Op. 4821");
+    assert_eq!(events[5]["detail"], "Total $3.500 · Op. 5512");
 }
 
 #[tokio::test]
@@ -1635,6 +1664,7 @@ async fn the_admin_compares_every_branch_of_the_company_for_today() {
     let _open = open_with_line(&app, &near, &burger, "Mesa 3").await;
     let voided = open_with_line(&app, &near, &burger, "Mesa 4").await;
     for id in [&one, &two] {
+        send_existing_draft(&app, &near, &id).await;
         let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&near), Some(json!({}))).await;
         assert_eq!(closed, StatusCode::OK);
     }
@@ -1643,9 +1673,11 @@ async fn the_admin_compares_every_branch_of_the_company_for_today() {
     let (_, to_go) = call(&app, "POST", "/api/v1/bills", Some(&far), Some(json!({"table_label": "Juan", "service": "takeaway"}))).await;
     let to_go = to_go["id"].as_str().unwrap().to_string();
     let _ = call(&app, "POST", &format!("/api/v1/bills/{to_go}/lines"), Some(&far), Some(json!({"product_id": drink, "quantity": 1}))).await;
+    send_existing_draft(&app, &far, &to_go).await;
     let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{to_go}/close"), Some(&far), Some(json!({}))).await;
     assert_eq!(closed, StatusCode::OK);
     let elsewhere = open_with_line(&app, &stranger, &alien, "Mesa 1").await;
+    send_existing_draft(&app, &stranger, &elsewhere).await;
     let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{elsewhere}/close"), Some(&stranger), Some(json!({}))).await;
     assert_eq!(closed, StatusCode::OK);
 
@@ -1737,6 +1769,7 @@ async fn a_closed_table_shows_how_long_it_lasted_and_whether_it_was_to_go() {
     age_opening(&here, 75).await;
     age_opening(&to_go, 12).await;
     for id in [&here, &to_go] {
+        send_existing_draft(&app, &waiter, &id).await;
         let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
         assert_eq!(closed, StatusCode::OK);
     }
@@ -1800,6 +1833,7 @@ async fn the_admin_reads_the_sales_of_today_yesterday_or_any_day() {
     let old_bill = open_with_line(&app, &waiter, &burger, "Mesa 2").await;
     let _ = call(&app, "POST", &format!("/api/v1/bills/{old_bill}/lines"), Some(&waiter), Some(json!({"product_id": burger, "quantity": 1}))).await;
     for id in [&today_bill, &old_bill] {
+        send_existing_draft(&app, &waiter, &id).await;
         let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
         assert_eq!(closed, StatusCode::OK);
     }
@@ -1853,6 +1887,7 @@ async fn the_admin_reads_a_branch_on_the_requested_day() {
     let old = open_with_line(&app, &waiter, &burger, "Mesa ayer").await;
     let current = open_with_line(&app, &waiter, &burger, "Mesa hoy").await;
     for bill in [&old, &current] {
+        send_existing_draft(&app, &waiter, &bill).await;
         let (status, body) = call(&app, "POST", &format!("/api/v1/bills/{bill}/close"), Some(&waiter), Some(json!({}))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
     }
@@ -1926,6 +1961,7 @@ async fn the_admin_reads_closed_sales_by_day_product_waiter_and_service_over_a_p
     let old = open_with_line(&app, &ana, &apple, "Mesa \"3\", ventana").await;
     let (status, bill) = call(&app, "POST", &format!("/api/v1/bills/{old}/lines"), Some(&ana), Some(json!({"product_id": zebra, "quantity": 2}))).await;
     assert_eq!(status, StatusCode::OK, "{bill}");
+    send_existing_draft(&app, &ana, &old).await;
     let (status, bill) = call(&app, "POST", &format!("/api/v1/bills/{old}/close"), Some(&ana), Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{bill}");
     shift_bill_days(&old, 2).await;
@@ -1937,14 +1973,17 @@ async fn the_admin_reads_closed_sales_by_day_product_waiter_and_service_over_a_p
         let (status, bill) = call(&app, "POST", &format!("/api/v1/bills/{second}/lines"), Some(&beto), Some(json!({"product_id": id, "quantity": quantity}))).await;
         assert_eq!(status, StatusCode::OK, "{bill}");
     }
+    send_existing_draft(&app, &beto, &second).await;
     let (status, bill) = call(&app, "POST", &format!("/api/v1/bills/{second}/close"), Some(&beto), Some(json!({"operation_number": "4821"}))).await;
     assert_eq!(status, StatusCode::OK, "{bill}");
     shift_bill_days(second, 1).await;
 
     let current = open_with_line(&app, &ana, &zebra, "Today").await;
+    send_existing_draft(&app, &ana, &current).await;
     let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{current}/close"), Some(&ana), Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK);
     let cancelled = open_with_line(&app, &ana, &zebra, "Cancelled").await;
+    send_existing_draft(&app, &ana, &cancelled).await;
     let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{cancelled}/close"), Some(&ana), Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK);
     shift_bill_days(&cancelled, 1).await;
@@ -1996,6 +2035,7 @@ async fn period_and_export_validate_dates_range_access_and_branch_existence() {
     let item = product(&app, &admin, &company, &branch, "Item", 100).await;
     let waiter = waiter(&app, &admin, &company, &branch, "ana").await;
     let bill = open_with_line(&app, &waiter, &item, "Mesa 1").await;
+    send_existing_draft(&app, &waiter, &bill).await;
     let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/close"), Some(&waiter), Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK);
     let today = santiago_day(0).await;
@@ -2315,6 +2355,7 @@ async fn the_admin_does_on_any_table_what_its_waiter_does() {
     let (hidden, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/lines"), Some(&other), Some(json!({"product_id": burger, "quantity": 1}))).await;
     assert_eq!(hidden, StatusCode::NOT_FOUND);
 
+    send_existing_draft(&app, &admin, &id).await;
     let (closed, body) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&admin), Some(json!({"operation_number": "7001"}))).await;
     assert_eq!(closed, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "closed");
@@ -2353,6 +2394,7 @@ async fn an_admin_closes_a_waiters_table_without_becoming_its_owner() {
     let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
     let id = open_with_line(&app, &waiter, &burger, "Mesa 1").await;
 
+    send_existing_draft(&app, &admin, &id).await;
     let (status, closed) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&admin), Some(json!({"operation_number": "7001"}))).await;
     assert_eq!(status, StatusCode::OK, "{closed}");
     assert_eq!(closed["status"], "closed");
@@ -2366,7 +2408,7 @@ async fn an_admin_closes_a_waiters_table_without_becoming_its_owner() {
     let actions: Vec<(&str, &str)> = history["events"].as_array().unwrap().iter()
         .map(|event| (event["action"].as_str().unwrap(), event["user"].as_str().unwrap()))
         .collect();
-    assert_eq!(actions, vec![("bill.open", "garzon"), ("bill.line_add", "garzon"), ("bill.close", "admin")]);
+    assert_eq!(actions, vec![("bill.open", "garzon"), ("bill.line_add", "garzon"), ("bill.send", "admin"), ("bill.close", "admin")]);
 
     let (status, events) = call(&app, "GET", &format!("/api/v1/branches/{branch}/events"), Some(&admin), None).await;
     assert_eq!(status, StatusCode::OK, "{events}");
@@ -2450,6 +2492,7 @@ async fn the_export_neutralizes_spreadsheet_formulas_and_an_odd_branch_code() {
     let apple = product(&app, &admin, &company, &branch, "Apple", 100).await;
     let ana = waiter(&app, &admin, &company, &branch, "ana").await;
     let bill = open_with_line(&app, &ana, &apple, "=1+1").await;
+    send_existing_draft(&app, &ana, &bill).await;
     let (status, body) = call(&app, "POST", &format!("/api/v1/bills/{bill}/close"), Some(&ana), Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let today = santiago_day(0).await;
@@ -2468,6 +2511,52 @@ async fn the_export_neutralizes_spreadsheet_formulas_and_an_odd_branch_code() {
         format!("fecha,garzon,mesa,servicio,numero_operacion,producto,cantidad,monto\n{today},ana,\"'=1+1\",dine_in,,Apple,1,100\n"),
         "a label that starts like a formula stays text"
     );
+}
+
+#[tokio::test]
+async fn close_requires_sent_lines_or_removal_and_preserves_existing_closes() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let item = product(&app, &admin, &company, &branch, "Soup", 100).await;
+    let owner = waiter(&app, &admin, &company, &branch, "owner").await;
+    let sent = open_with_line(&app, &owner, &item, "Mesa 1").await;
+    let close = format!("/api/v1/bills/{sent}/close");
+    let (status, error) = call(&app, "POST", &close, Some(&owner), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(code(&error), Some("UNSENT_LINES"));
+    assert_eq!(error["error"]["message"], "Send or remove the products that never reached the kitchen");
+    let (_, unchanged) = call(&app, "GET", &format!("/api/v1/bills/{sent}"), Some(&owner), None).await;
+    assert_eq!(unchanged["status"], "open");
+    assert_eq!(unchanged["operation_number"], Value::Null);
+    let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{sent}/send"), Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, closed) = call(&app, "POST", &close, Some(&owner), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{closed}");
+    assert_eq!(closed["total"], 100);
+    let (status, repeated) = call(&app, "POST", &close, Some(&owner), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated["total"], 100);
+    let removed = open_with_line(&app, &owner, &item, "Mesa 2").await;
+    let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{removed}/lines/remove"), Some(&owner), Some(json!({"product_id": item}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, error) = call(&app, "POST", &format!("/api/v1/bills/{removed}/close"), Some(&owner), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(code(&error), Some("EMPTY_BILL"));
+    let (_, added) = call(&app, "POST", &format!("/api/v1/bills/{removed}/lines"), Some(&owner), Some(json!({"product_id": item, "quantity": 2}))).await;
+    let draft_id = added["lines"][0]["id"].as_str().unwrap();
+    let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{removed}/send"), Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{removed}/lines"), Some(&owner), Some(json!({"product_id": item, "quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{removed}/lines/remove"), Some(&owner), Some(json!({"product_id": item}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, closed) = call(&app, "POST", &format!("/api/v1/bills/{removed}/close"), Some(&owner), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{closed}");
+    assert_eq!(closed["lines"][0]["id"], draft_id);
+    assert_eq!(closed["total"], 200);
 }
 
 #[tokio::test]

@@ -125,6 +125,8 @@ async fn kitchen_sees_only_open_lines_in_its_active_branch_from_all_waiters() {
         let (status, body, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/send"), Some(owner), None).await;
         assert_eq!(status, StatusCode::OK, "{body}");
     }
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{closed_id}/send"), Some(&first), None).await;
+    assert_eq!(status, StatusCode::OK);
     let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{closed_id}/close"), Some(&first), Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK);
     add_bill(&app, &admin, &other, &company, &other_branch, "Otro local", "Mesa 4").await;
@@ -259,6 +261,135 @@ async fn kitchen_waiting_time_starts_when_the_draft_is_sent() {
     let (status, aged, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
     assert_eq!(status, StatusCode::OK, "{aged}");
     assert_eq!(aged[0]["minutes_waiting"], 20);
+}
+
+#[tokio::test]
+async fn removed_sent_units_become_branch_scoped_dismissible_kitchen_notices() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (status, _, cookie) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username": "admin", "password": "temporary-pass-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let admin = cookie.unwrap();
+    let (status, _, _) = call(&app, "POST", "/api/v1/auth/change-password", Some(&admin), Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let other_branch = create_branch(&app, &admin, &company, "S02").await;
+    let waiter = user(&app, &admin, &company, &branch, "server", "waiter").await;
+    let cook = user(&app, &admin, &company, &branch, "cook", "kitchen").await;
+    let other_cook = user(&app, &admin, &company, &other_branch, "other", "kitchen").await;
+    activate(&app, &waiter, &branch).await;
+    activate(&app, &cook, &branch).await;
+    activate(&app, &other_cook, &other_branch).await;
+    let bill = add_bill(&app, &admin, &waiter, &company, &branch, "Sopa", "Mesa 1").await;
+    let remove = format!("/api/v1/bills/{bill}/lines/remove");
+    let (_, catalog, _) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    let product = &catalog[0]["id"];
+    let (status, draft, _) = call(&app, "POST", &remove, Some(&waiter), Some(json!({"product_id": product}))).await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    let (status, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{notices}");
+    assert_eq!(notices, json!([]));
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    let ready = format!("/api/v1/kitchen/lines/{}/ready", lines[0]["id"].as_str().unwrap());
+    let (status, _, _) = call(&app, "POST", &ready, Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, repeated_ready, _) = call(&app, "POST", &ready, Some(&cook), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{repeated_ready}");
+    let (status, reduced, _) = call(&app, "POST", &remove, Some(&waiter), Some(json!({"product_id": product}))).await;
+    assert_eq!(status, StatusCode::OK, "{reduced}");
+    assert_eq!(reduced["total"], 0);
+    let (status, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{notices}");
+    let notices = notices.as_array().unwrap();
+    assert_eq!(notices.len(), 1);
+    let notice = &notices[0];
+    assert!(notice["id"].is_string());
+    assert_eq!(notice["bill_id"], bill);
+    assert_eq!(notice["table_label"], "Mesa 1");
+    assert_eq!(notice["round"], 1);
+    assert_eq!(notice["name"], "Sopa");
+    assert_eq!(notice["quantity"], 1);
+    assert_eq!(notice["note"], "");
+    assert_eq!(notice["minutes_ago"], 0);
+    let (_, foreign, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&other_cook), None).await;
+    assert_eq!(foreign, json!([]));
+    let dismiss = format!("/api/v1/kitchen/voids/{}/dismiss", notice["id"].as_str().unwrap());
+    for user in [&waiter, &admin] {
+        let (status, body, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(user), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let (status, body, _) = call(&app, "POST", &dismiss, Some(user), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    let (status, body, _) = call(&app, "POST", &dismiss, Some(&other_cook), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body, _) = call(&app, "POST", &dismiss, Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body, _) = call(&app, "POST", &dismiss, Some(&cook), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"]["code"], repeated_ready["error"]["code"]);
+    assert_eq!(body["error"]["message"], repeated_ready["error"]["message"]);
+    let (_, after, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    assert_eq!(after, json!([]));
+}
+
+#[tokio::test]
+async fn lowering_and_merging_sent_lines_records_only_the_disappearing_units() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (status, _, cookie) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username": "admin", "password": "temporary-pass-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let admin = cookie.unwrap();
+    let (status, _, _) = call(&app, "POST", "/api/v1/auth/change-password", Some(&admin), Some(json!({"current_password": "temporary-pass-12", "new_password": "a-new-password-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let waiter = user(&app, &admin, &company, &branch, "server", "waiter").await;
+    let cook = user(&app, &admin, &company, &branch, "cook", "kitchen").await;
+    activate(&app, &waiter, &branch).await;
+    activate(&app, &cook, &branch).await;
+    let bill = add_bill(&app, &admin, &waiter, &company, &branch, "Soup", "Mesa 8").await;
+    let (_, catalog, _) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    let product = &catalog[0]["id"];
+    let lines_uri = format!("/api/v1/bills/{bill}/lines");
+    let (status, _, _) = call(&app, "POST", &lines_uri, Some(&waiter), Some(json!({"product_id": product, "quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&app, "POST", &lines_uri, Some(&waiter), Some(json!({"product_id": product, "quantity": 1, "note": "No salt"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, added, _) = call(&app, "POST", &lines_uri, Some(&waiter), Some(json!({"product_id": product, "quantity": 1, "note": "Less salt"}))).await;
+    let twin = added["lines"].as_array().unwrap().iter().find(|line| line["note"] == "Less salt").unwrap()["id"].as_str().unwrap().to_string();
+    let plain = added["lines"].as_array().unwrap().iter().find(|line| line["note"] == "").unwrap()["id"].as_str().unwrap().to_string();
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let set = format!("/api/v1/bills/{bill}/lines/{plain}/quantity");
+    let (status, error, _) = call(&app, "POST", &set, Some(&waiter), Some(json!({"quantity": 4}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    let (status, lowered, _) = call(&app, "POST", &set, Some(&waiter), Some(json!({"quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK, "{lowered}");
+    assert_eq!(lowered["total"], 7500);
+    let (status, zero, _) = call(&app, "POST", &set, Some(&waiter), Some(json!({"quantity": 0}))).await;
+    assert_eq!(status, StatusCode::OK, "{zero}");
+    assert_eq!(zero["total"], 5000);
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines/{twin}/note"), Some(&waiter), Some(json!({"note": "No salt"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    let notices = notices.as_array().unwrap();
+    assert_eq!(notices.len(), 3, "{notices:?}");
+    assert_eq!(notices[0]["quantity"], 2);
+    assert_eq!(notices[0]["round"], 1);
+    assert_eq!(notices[0]["name"], "Soup");
+    assert_eq!(notices[0]["note"], "");
+    assert_eq!(notices[1]["quantity"], 1);
+    assert_eq!(notices[2]["quantity"], 1);
+    assert_eq!(notices[2]["note"], "Less salt");
+    let (_, stored, _) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&waiter), None).await;
+    assert_eq!(stored["total"], 5000);
+    assert_eq!(stored["lines"].as_array().unwrap().len(), 1);
+    let (status, day, _) = call(&app, "GET", "/api/v1/reports/day", Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{day}");
+    assert_eq!(day, json!({"total": 0, "bill_count": 0, "lines": []}));
 }
 
 #[test]

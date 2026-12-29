@@ -72,7 +72,7 @@ pub async fn bootstrap_admin(
 
 pub async fn reset_database(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "TRUNCATE bill_reopenings, bill_lines, bills, branch_prices, products, audit_events, login_attempts,
+        "TRUNCATE kitchen_voids, bill_reopenings, bill_lines, bills, branch_prices, products, audit_events, login_attempts,
          cash_sessions, sessions, user_operational_contexts, user_branches, company_memberships,
          branches, companies, users RESTART IDENTITY CASCADE",
     )
@@ -137,6 +137,8 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/bills/today", get(todays_bills))
         .route("/api/v1/kitchen/lines", get(kitchen_lines))
         .route("/api/v1/kitchen/lines/{id}/ready", post(mark_line_ready))
+        .route("/api/v1/kitchen/voids", get(kitchen_voids))
+        .route("/api/v1/kitchen/voids/{id}/dismiss", post(dismiss_kitchen_void))
         .layer(middleware::from_fn(require_csrf))
         .fallback_service(ServeDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/static")))
         .layer(middleware::map_response(revalidate))
@@ -2363,6 +2365,34 @@ async fn send_bill(
     Json(json!({ "round": round, "lines": count })).into_response()
 }
 
+// Keep the notice in the same transaction as the disappearing units.
+async fn record_kitchen_void(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    branch_id: Uuid,
+    bill_id: Uuid,
+    round: i32,
+    name: &str,
+    quantity: i32,
+    note: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO kitchen_voids (id, company_id, branch_id, bill_id, table_label, round, name, quantity, note)
+         SELECT $1, $2, $3, b.id, b.table_label, $5, $6, $7, $8 FROM bills b WHERE b.id = $4",
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(bill_id)
+    .bind(round)
+    .bind(name)
+    .bind(quantity)
+    .bind(note)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct RemoveLineBody {
     product_id: Uuid,
@@ -2381,51 +2411,49 @@ async fn remove_line(
     let Some((company_id, branch_id, owner)) = bill_actor(&state, &actor, bill_id).await else {
         return if actor.is_platform_admin { not_found() } else { revoked() };
     };
+    let Ok(mut tx) = state.pool.begin().await else {
+        return internal();
+    };
     let open = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(
-            SELECT 1 FROM bills
-            WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4 AND status = 'open'
-         )",
+        "SELECT status = 'open' FROM bills
+         WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4 FOR UPDATE",
     )
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
     .bind(owner)
-    .fetch_one(&state.pool)
-    .await
-    .unwrap_or(false);
-    if !open {
+    .fetch_optional(&mut *tx)
+    .await;
+    if !matches!(open, Ok(Some(true))) {
         return not_found();
     }
-    let target = sqlx::query_as::<_, (Uuid, i32, String)>(
-        // The same product can now live in a draft round and in a sent one.
-        // Take the unit nobody has cooked yet, and only then the latest round
-        // that already went to the kitchen.
-        "SELECT id, quantity, name FROM bill_lines
+    let target = sqlx::query_as::<_, (Uuid, i32, String, String, i32, bool)>(
+        // Prefer the draft; only the sent round needs a cancellation notice.
+        "SELECT id, quantity, name, note, round, sent_at IS NOT NULL FROM bill_lines
          WHERE bill_id = $1 AND product_id = $2 AND note = $3 AND quantity > 0
          ORDER BY (sent_at IS NOT NULL), round DESC, unit_amount DESC, id
-         LIMIT 1",
+         LIMIT 1 FOR UPDATE",
     )
     .bind(bill_id)
     .bind(body.product_id)
     .bind(body.note.as_deref().unwrap_or("").trim())
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await;
-    let Ok(Some((line_id, quantity, name))) = target else {
+    let Ok(Some((line_id, quantity, name, note, round, sent))) = target else {
         return bill_summary(&state, bill_id, None).await;
     };
     let changed = if quantity == 1 {
         sqlx::query("DELETE FROM bill_lines WHERE id = $1")
             .bind(line_id)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await
     } else {
         sqlx::query("UPDATE bill_lines SET quantity = quantity - 1 WHERE id = $1")
             .bind(line_id)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await
     };
-    if changed.is_err() {
+    if changed.is_err() || (sent && record_kitchen_void(&mut tx, company_id, branch_id, bill_id, round, &name, 1, &note).await.is_err()) || tx.commit().await.is_err() {
         return internal();
     }
     let detail = line_detail(1, &name, body.note.as_deref().unwrap_or("").trim());
@@ -2475,14 +2503,14 @@ async fn set_line_note(
     if status != "open" {
         return error_response(StatusCode::CONFLICT, "BILL_CLOSED", "Bill is not open");
     }
-    let line = sqlx::query_as::<_, (Uuid, i32, i32, String, String, i32)>(
-        "SELECT product_id, unit_amount, quantity, note, name, round FROM bill_lines WHERE id = $1 AND bill_id = $2 FOR UPDATE",
+    let line = sqlx::query_as::<_, (Uuid, i32, i32, String, String, i32, bool)>(
+        "SELECT product_id, unit_amount, quantity, note, name, round, sent_at IS NOT NULL FROM bill_lines WHERE id = $1 AND bill_id = $2 FOR UPDATE",
     )
     .bind(line_id)
     .bind(bill_id)
     .fetch_optional(&mut *tx)
     .await;
-    let Ok(Some((product_id, unit_amount, quantity, before, name, round))) = line else {
+    let Ok(Some((product_id, unit_amount, quantity, before, name, round, sent))) = line else {
         return not_found();
     };
     if before == note {
@@ -2517,6 +2545,7 @@ async fn set_line_note(
                 .execute(&mut *tx)
                 .await;
             merged.is_ok() && removed.is_ok()
+                && (!sent || record_kitchen_void(&mut tx, company_id, branch_id, bill_id, round, &name, quantity, &before).await.is_ok())
         }
         None => sqlx::query("UPDATE bill_lines SET note = $2, ready = false WHERE id = $1")
             .bind(line_id)
@@ -2558,14 +2587,17 @@ async fn set_line_quantity(
     if !(0..=MAX_LINE_QUANTITY).contains(&body.quantity) {
         return error_response(StatusCode::BAD_REQUEST, "INVALID_QUANTITY", "Quantity must be between 0 and 99");
     }
+    let Ok(mut tx) = state.pool.begin().await else {
+        return internal();
+    };
     let status = sqlx::query_scalar::<_, String>(
-        "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4",
+        "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4 FOR UPDATE",
     )
     .bind(bill_id)
     .bind(company_id)
     .bind(branch_id)
     .bind(owner)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await;
     let Ok(Some(status)) = status else {
         return not_found();
@@ -2573,14 +2605,14 @@ async fn set_line_quantity(
     if status != "open" {
         return error_response(StatusCode::CONFLICT, "BILL_CLOSED", "Bill is not open");
     }
-    let line = sqlx::query_as::<_, (i32, String, String, bool)>(
-        "SELECT quantity, name, note, sent_at IS NOT NULL FROM bill_lines WHERE id = $1 AND bill_id = $2",
+    let line = sqlx::query_as::<_, (i32, String, String, i32, bool)>(
+        "SELECT quantity, name, note, round, sent_at IS NOT NULL FROM bill_lines WHERE id = $1 AND bill_id = $2 FOR UPDATE",
     )
     .bind(line_id)
     .bind(bill_id)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await;
-    let Ok(Some((before, name, note, sent))) = line else {
+    let Ok(Some((before, name, note, round, sent))) = line else {
         return not_found();
     };
     if sent && body.quantity > before {
@@ -2593,7 +2625,7 @@ async fn set_line_quantity(
         sqlx::query("DELETE FROM bill_lines WHERE id = $1 AND bill_id = $2")
             .bind(line_id)
             .bind(bill_id)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await
     } else {
         sqlx::query(
@@ -2604,13 +2636,17 @@ async fn set_line_quantity(
         .bind(line_id)
         .bind(bill_id)
         .bind(body.quantity)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await
     };
     match changed {
         Ok(changed) if changed.rows_affected() == 1 => {}
         Ok(_) => return error_response(StatusCode::CONFLICT, "LINE_ALREADY_SENT", "Add the product again to send it in the next round"),
         Err(_) => return internal(),
+    }
+    if (sent && body.quantity < before && record_kitchen_void(&mut tx, company_id, branch_id, bill_id, round, &name, before - body.quantity, &note).await.is_err())
+        || tx.commit().await.is_err() {
+        return internal();
     }
     let label = if note.is_empty() { name } else { format!("{name} ({note})") };
     let detail = format!("{label}: {before} → {}", body.quantity);
@@ -2682,13 +2718,20 @@ async fn close_bill(
     if status == "closed" {
         return bill_summary(&state, bill_id, stored_number).await;
     }
-    let lines: i64 = sqlx::query_scalar("SELECT count(*) FROM bill_lines WHERE bill_id = $1")
-        .bind(bill_id)
-        .fetch_one(&state.pool)
-        .await
-        .unwrap_or(0);
+    let lines = sqlx::query_as::<_, (i64, bool)>(
+        "SELECT count(*), COALESCE(bool_or(sent_at IS NULL), false) FROM bill_lines WHERE bill_id = $1",
+    )
+    .bind(bill_id)
+    .fetch_one(&state.pool)
+    .await;
+    let Ok((lines, unsent)) = lines else {
+        return internal();
+    };
     if lines == 0 {
         return error_response(StatusCode::CONFLICT, "EMPTY_BILL", "Bill has no lines");
+    }
+    if unsent {
+        return error_response(StatusCode::CONFLICT, "UNSENT_LINES", "Send or remove the products that never reached the kitchen");
     }
     if let Some(number) = operation_number.as_deref() {
         if operation_number_taken(&state, branch_id, number, bill_id).await {
@@ -3564,6 +3607,81 @@ struct OpenBill {
     waiter: String,
     total: i64,
     minutes_open: i32,
+}
+
+async fn kitchen_voids(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return forbidden();
+    };
+    if !kitchen_authorized(&state, actor.user_id, company_id, branch_id).await {
+        return forbidden();
+    }
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, i32, String, i32, String, i32)>(
+        "SELECT id, bill_id, table_label, round, name, quantity, note,
+                GREATEST(0, floor(extract(epoch FROM (now() - created_at)) / 60))::integer
+         FROM kitchen_voids WHERE company_id = $1 AND branch_id = $2 AND dismissed_at IS NULL
+         ORDER BY created_at, id",
+    )
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    Json(json!(rows.iter().map(|(id, bill_id, table_label, round, name, quantity, note, minutes_ago)| json!({
+        "id": id, "bill_id": bill_id, "table_label": table_label, "round": round,
+        "name": name, "quantity": quantity, "note": note, "minutes_ago": minutes_ago
+    })).collect::<Vec<_>>())).into_response()
+}
+
+async fn dismiss_kitchen_void(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return forbidden();
+    };
+    if !kitchen_authorized(&state, actor.user_id, company_id, branch_id).await {
+        return forbidden();
+    }
+    let updated = sqlx::query(
+        "UPDATE kitchen_voids SET dismissed_at = now()
+         WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND dismissed_at IS NULL",
+    )
+    .bind(id)
+    .bind(company_id)
+    .bind(branch_id)
+    .execute(&state.pool)
+    .await;
+    match updated {
+        Ok(result) if result.rows_affected() == 1 => Json(json!({ "dismissed": true })).into_response(),
+        Ok(_) => not_found(),
+        Err(_) => internal(),
+    }
+}
+
+async fn kitchen_authorized(state: &AppState, user_id: Uuid, company_id: Uuid, branch_id: Uuid) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+            SELECT 1 FROM user_branches
+            WHERE user_id = $1 AND company_id = $2 AND branch_id = $3
+              AND role = 'kitchen' AND status = 'active'
+         )",
+    )
+    .bind(user_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false)
 }
 
 async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap) -> Response {
