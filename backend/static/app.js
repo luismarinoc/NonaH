@@ -836,6 +836,12 @@ function setupScreen() {
         roleSelect.append(unknown);
       }
       roleOptions(roleSelect);
+      // Keep roles set elsewhere (caja, auditor, administrador) visible and selected.
+      if (current && !ASSIGNABLE_ROLES.includes(current)) {
+        const kept = el("option", "", ROLE_LABELS[current] || current);
+        kept.value = current;
+        roleSelect.prepend(kept);
+      }
       if (current) roleSelect.value = current;
       const roleNote = el("small", "hint", "");
       roleSelect.onchange = async () => {
