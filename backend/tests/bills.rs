@@ -1649,3 +1649,19 @@ async fn the_admin_compares_every_branch_of_the_company_for_today() {
     assert_eq!(s["takeaway_count"], json!(1));
     assert!(s["name"].is_string());
 }
+
+#[tokio::test]
+async fn an_empty_product_name_keeps_its_original_error_and_a_long_one_has_its_own() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let create = format!("/api/v1/companies/{company}/products");
+    let (status, error) = call(&app, "POST", &create, Some(&admin), Some(json!({"name": "  "}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&error), Some("INVALID_PRODUCT"));
+    assert_eq!(error["error"]["message"], "Name is required");
+    let (status, error) = call(&app, "POST", &create, Some(&admin), Some(json!({"name": "n".repeat(81)}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error["error"]["message"], "Name must be 80 characters or fewer");
+}

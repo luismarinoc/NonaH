@@ -1350,8 +1350,11 @@ fn split_sheet_list(value: &str) -> Vec<String> {
 fn product_sheet(body: &ProductBody) -> Result<ProductSheet, Response> {
     let bad = |code: &str, message: &str| Err(error_response(StatusCode::BAD_REQUEST, code, message));
     let name = body.name.trim().to_string();
-    if name.is_empty() || name.chars().count() > 80 {
-        return bad("INVALID_PRODUCT", "Name is required and must be 80 characters or fewer");
+    if name.is_empty() {
+        return bad("INVALID_PRODUCT", "Name is required");
+    }
+    if name.chars().count() > 80 {
+        return bad("INVALID_PRODUCT", "Name must be 80 characters or fewer");
     }
     let category = body.category.as_deref().map(str::trim).filter(|value| !value.is_empty()).unwrap_or(DEFAULT_CATEGORY).to_string();
     if category.chars().count() > 40 || category.contains('|') {
