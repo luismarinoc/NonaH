@@ -2168,3 +2168,31 @@ async fn the_admin_reads_a_branch_menu_and_every_open_table_of_that_branch() {
     let labels: Vec<&str> = mine.as_array().unwrap().iter().map(|bill| bill["table_label"].as_str().unwrap()).collect();
     assert_eq!(labels, vec!["Mesa A"], "a waiter only sees their own tables in their branch");
 }
+
+#[tokio::test]
+async fn a_waiter_cannot_pick_another_branch_and_the_admin_must_name_a_real_one() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let other_branch = branch(&app, &admin, &company, "S02").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "owner").await;
+    let (_, created) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 1", "branch_id": other_branch}))).await;
+    let id = created["id"].as_str().unwrap().to_string();
+
+    let (status, rows) = call(&app, "GET", &format!("/api/v1/bills/open?branch_id={other_branch}"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["id"], id.as_str());
+    let (_, day) = call(&app, "GET", &format!("/api/v1/branches/{branch}/day"), Some(&admin), None).await;
+    assert!(day["bills"].as_array().unwrap().iter().any(|bill| bill["id"] == id.as_str()), "the waiter's table stays in their live branch");
+
+    for path in ["/api/v1/catalog", "/api/v1/bills/open"] {
+        let (status, body) = call(&app, "GET", path, Some(&admin), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(code(&body), Some("BRANCH_REQUIRED"));
+        let (status, _) = call(&app, "GET", &format!("{path}?branch_id=00000000-0000-0000-0000-000000000000"), Some(&admin), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+}
