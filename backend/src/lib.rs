@@ -93,6 +93,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/branches/{id}/events", get(branch_events))
         .route("/api/v1/branches/{id}/products", get(branch_products))
         .route("/api/v1/products/{id}/disable", post(disable_product))
+        .route("/api/v1/products/{id}", post(update_product))
         .route("/api/v1/users", post(create_user).get(find_user))
         .route("/api/v1/users/{id}/disable", post(disable_user))
         .route("/api/v1/branches/{id}/staff", get(branch_staff))
@@ -1214,6 +1215,115 @@ async fn ping(
 #[derive(Deserialize)]
 struct ProductBody {
     name: String,
+    category: Option<String>,
+    description: Option<String>,
+    ingredients: Option<Vec<String>>,
+    removables: Option<Vec<String>>,
+}
+
+struct ProductSheet {
+    name: String,
+    category: String,
+    description: String,
+    ingredients: Vec<String>,
+    removables: Vec<String>,
+}
+
+const DEFAULT_CATEGORY: &str = "Otros";
+const DEFAULT_CATEGORY_SORT: i32 = 99;
+
+fn split_sheet_list(value: &str) -> Vec<String> {
+    value.split('|').map(str::trim).filter(|part| !part.is_empty()).map(str::to_string).collect()
+}
+
+/// Validates a product sheet. Removable ingredients must be listed among the
+/// ingredients, and `|` is reserved as the stored separator.
+fn product_sheet(body: &ProductBody) -> Result<ProductSheet, Response> {
+    let bad = |code: &str, message: &str| Err(error_response(StatusCode::BAD_REQUEST, code, message));
+    let name = body.name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 80 {
+        return bad("INVALID_PRODUCT", "Name is required and must be 80 characters or fewer");
+    }
+    let category = body.category.as_deref().map(str::trim).filter(|value| !value.is_empty()).unwrap_or(DEFAULT_CATEGORY).to_string();
+    if category.chars().count() > 40 || category.contains('|') {
+        return bad("INVALID_CATEGORY", "Family must be 40 characters or fewer");
+    }
+    let description = body.description.as_deref().unwrap_or("").trim().to_string();
+    if description.chars().count() > 300 {
+        return bad("DESCRIPTION_TOO_LONG", "Description must be 300 characters or fewer");
+    }
+    let mut ingredients: Vec<String> = Vec::new();
+    for raw in body.ingredients.as_deref().unwrap_or(&[]) {
+        let value = raw.trim();
+        if value.is_empty() {
+            continue;
+        }
+        if value.contains('|') || value.chars().count() > 40 {
+            return bad("INVALID_INGREDIENT", "Each ingredient must be 40 characters or fewer, without |");
+        }
+        if !ingredients.iter().any(|known| known.eq_ignore_ascii_case(value)) {
+            ingredients.push(value.to_string());
+        }
+    }
+    if ingredients.len() > 30 {
+        return bad("INVALID_INGREDIENT", "A product takes up to 30 ingredients");
+    }
+    let mut removables: Vec<String> = Vec::new();
+    for raw in body.removables.as_deref().unwrap_or(&[]) {
+        let value = raw.trim();
+        if value.is_empty() {
+            continue;
+        }
+        let Some(known) = ingredients.iter().find(|known| known.eq_ignore_ascii_case(value)) else {
+            return bad("REMOVABLE_NOT_INGREDIENT", "Only listed ingredients can be removed");
+        };
+        if !removables.contains(known) {
+            removables.push(known.clone());
+        }
+    }
+    Ok(ProductSheet { name, category, description, ingredients, removables })
+}
+
+/// Reuses the sort of an existing family (case-insensitive) or places a new
+/// family after the others, before the default one.
+async fn family_sort(state: &AppState, company_id: Uuid, category: &str) -> (String, i32) {
+    if category == DEFAULT_CATEGORY {
+        return (category.to_string(), DEFAULT_CATEGORY_SORT);
+    }
+    let existing = sqlx::query_as::<_, (String, i32)>(
+        "SELECT category, category_sort FROM products
+         WHERE company_id = $1 AND lower(category) = lower($2)
+         ORDER BY category_sort LIMIT 1",
+    )
+    .bind(company_id)
+    .bind(category)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten();
+    if let Some(found) = existing {
+        return found;
+    }
+    let next = sqlx::query_scalar::<_, i32>(
+        "SELECT COALESCE(max(category_sort), 0) + 1 FROM products WHERE company_id = $1 AND category_sort < $2",
+    )
+    .bind(company_id)
+    .bind(DEFAULT_CATEGORY_SORT)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(1);
+    (category.to_string(), next.min(DEFAULT_CATEGORY_SORT - 1))
+}
+
+fn sheet_json(id: Uuid, sheet: &ProductSheet) -> Value {
+    json!({
+        "id": id,
+        "name": sheet.name,
+        "category": sheet.category,
+        "description": sheet.description,
+        "ingredients": sheet.ingredients,
+        "removables": sheet.removables
+    })
 }
 
 async fn create_product(
@@ -1228,21 +1338,82 @@ async fn create_product(
     if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await {
         return forbidden();
     }
-    let name = body.name.trim();
-    if name.is_empty() {
-        return error_response(StatusCode::BAD_REQUEST, "INVALID_PRODUCT", "Name is required");
-    }
+    let mut sheet = match product_sheet(&body) {
+        Ok(sheet) => sheet,
+        Err(response) => return response,
+    };
+    let (category, sort) = family_sort(&state, company_id, &sheet.category).await;
+    sheet.category = category;
     let id = Uuid::new_v4();
-    let inserted = sqlx::query("INSERT INTO products (id, company_id, name) VALUES ($1, $2, $3)")
-        .bind(id)
-        .bind(company_id)
-        .bind(name)
-        .execute(&state.pool)
-        .await;
+    let inserted = sqlx::query(
+        "INSERT INTO products (id, company_id, name, category, category_sort, description, ingredients, removables)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(id)
+    .bind(company_id)
+    .bind(&sheet.name)
+    .bind(&sheet.category)
+    .bind(sort)
+    .bind(&sheet.description)
+    .bind(sheet.ingredients.join("|"))
+    .bind(sheet.removables.join("|"))
+    .execute(&state.pool)
+    .await;
     if inserted.is_err() {
         return error_response(StatusCode::CONFLICT, "CONFLICT", "Product was not created");
     }
-    created(json!({ "id": id, "name": name }))
+    created(sheet_json(id, &sheet))
+}
+
+async fn update_product(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(product_id): Path<Uuid>,
+    Json(body): Json<ProductBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let company = sqlx::query_scalar::<_, Uuid>("SELECT company_id FROM products WHERE id = $1")
+        .bind(product_id)
+        .fetch_optional(&state.pool)
+        .await;
+    let Ok(Some(company_id)) = company else {
+        if actor.is_platform_admin {
+            return not_found();
+        }
+        return forbidden();
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await {
+        return forbidden();
+    }
+    let mut sheet = match product_sheet(&body) {
+        Ok(sheet) => sheet,
+        Err(response) => return response,
+    };
+    let (category, sort) = family_sort(&state, company_id, &sheet.category).await;
+    sheet.category = category;
+    let updated = sqlx::query(
+        "UPDATE products
+         SET name = $2, category = $3, category_sort = $4, description = $5, ingredients = $6, removables = $7
+         WHERE id = $1",
+    )
+    .bind(product_id)
+    .bind(&sheet.name)
+    .bind(&sheet.category)
+    .bind(sort)
+    .bind(&sheet.description)
+    .bind(sheet.ingredients.join("|"))
+    .bind(sheet.removables.join("|"))
+    .execute(&state.pool)
+    .await;
+    match updated {
+        Ok(_) => Json(sheet_json(product_id, &sheet)).into_response(),
+        Err(error) if is_unique_violation(&error) => {
+            error_response(StatusCode::CONFLICT, "CONFLICT", "Product was not created")
+        }
+        Err(_) => internal(),
+    }
 }
 
 async fn branch_products(
@@ -1264,7 +1435,8 @@ async fn branch_products(
         return not_found();
     };
     let rows = sqlx::query_as::<_, CatalogItem>(
-        "SELECT p.id, p.name, COALESCE(bp.amount, 0) AS amount, p.category, p.category_sort, p.removables, p.choices
+        "SELECT p.id, p.name, COALESCE(bp.amount, 0) AS amount, p.category, p.category_sort, p.removables, p.choices,
+                p.description, p.ingredients
          FROM products p
          LEFT JOIN branch_prices bp ON bp.product_id = p.id AND bp.branch_id = $2
          WHERE p.company_id = $1 AND p.status = 'active'
@@ -1280,7 +1452,11 @@ async fn branch_products(
     Json(json!(rows.iter().map(|item| json!({
         "id": item.id,
         "name": item.name,
-        "amount": item.amount
+        "amount": item.amount,
+        "category": item.category,
+        "description": item.description,
+        "ingredients": split_sheet_list(&item.ingredients),
+        "removables": split_sheet_list(&item.removables)
     })).collect::<Vec<_>>()))
     .into_response()
 }
@@ -2545,7 +2721,8 @@ async fn catalog(State(state): State<AppState>, headers: HeaderMap) -> Response 
         return revoked();
     };
     let rows = sqlx::query_as::<_, CatalogItem>(
-        "SELECT p.id, p.name, bp.amount, p.category, p.category_sort, p.removables, p.choices
+        "SELECT p.id, p.name, bp.amount, p.category, p.category_sort, p.removables, p.choices,
+                p.description, p.ingredients
          FROM products p
          JOIN branch_prices bp ON bp.product_id = p.id AND bp.branch_id = $2
          WHERE p.company_id = $1 AND p.status = 'active'
@@ -2565,7 +2742,9 @@ async fn catalog(State(state): State<AppState>, headers: HeaderMap) -> Response 
         "category": item.category,
         "category_sort": item.category_sort,
         "removables": item.removables,
-        "choices": item.choices
+        "choices": item.choices,
+        "description": item.description,
+        "ingredients": item.ingredients
     })).collect::<Vec<_>>()))
     .into_response()
 }
@@ -2579,6 +2758,8 @@ struct CatalogItem {
     category_sort: i32,
     removables: String,
     choices: String,
+    description: String,
+    ingredients: String,
 }
 
 async fn open_bills(State(state): State<AppState>, headers: HeaderMap) -> Response {

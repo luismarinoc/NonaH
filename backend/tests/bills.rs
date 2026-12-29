@@ -1455,3 +1455,124 @@ async fn the_admin_reads_a_table_history_with_date_time_and_user() {
     assert_eq!(events[2]["detail"], "Total $3.500 · Op. 4821");
     assert_eq!(events[4]["detail"], "Total $3.500 · Op. 5512");
 }
+
+#[tokio::test]
+async fn the_admin_creates_a_product_sheet_with_family_description_and_removable_ingredients() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let create = format!("/api/v1/companies/{company}/products");
+
+    let (status, burger) = call(
+        &app,
+        "POST",
+        &create,
+        Some(&admin),
+        Some(json!({
+            "name": "Nonna Test",
+            "category": "Hamburguesas",
+            "description": "Carne 180 g en pan brioche",
+            "ingredients": ["Tomate", " Lechuga ", "Queso"],
+            "removables": ["Tomate", "Queso"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{burger}");
+    assert_eq!(burger["category"], "Hamburguesas");
+    assert_eq!(burger["description"], "Carne 180 g en pan brioche");
+    assert_eq!(burger["ingredients"], json!(["Tomate", "Lechuga", "Queso"]));
+    assert_eq!(burger["removables"], json!(["Tomate", "Queso"]));
+    let burger_id = burger["id"].as_str().unwrap().to_string();
+
+    let bad = [
+        (json!({"name": "Malo 1", "ingredients": ["Tomate"], "removables": ["Pepino"]}), "REMOVABLE_NOT_INGREDIENT"),
+        (json!({"name": "Malo 2", "ingredients": ["Tomate|Cebolla"]}), "INVALID_INGREDIENT"),
+        (json!({"name": "Malo 3", "description": "x".repeat(301)}), "DESCRIPTION_TOO_LONG"),
+        (json!({"name": "Malo 4", "category": "c".repeat(41)}), "INVALID_CATEGORY"),
+    ];
+    for (body, expected) in bad {
+        let (status, error) = call(&app, "POST", &create, Some(&admin), Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(code(&error), Some(expected));
+    }
+    let (status, _) = call(&app, "POST", &create, Some(&waiter), Some(json!({"name": "Del garzon"}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, plain) = call(&app, "POST", &create, Some(&admin), Some(json!({"name": "Bebida"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{plain}");
+    assert_eq!(plain["category"], "Otros");
+    assert_eq!(plain["ingredients"], json!([]));
+    let (status, cake) = call(&app, "POST", &create, Some(&admin), Some(json!({"name": "Torta", "category": "Postres"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{cake}");
+    let (_, flan) = call(&app, "POST", &create, Some(&admin), Some(json!({"name": "Flan", "category": "postres"}))).await;
+    assert_eq!(flan["category"], "Postres");
+
+    for id in [burger_id.as_str(), plain["id"].as_str().unwrap(), cake["id"].as_str().unwrap(), flan["id"].as_str().unwrap()] {
+        let (priced, _) = call(&app, "POST", &format!("/api/v1/branches/{branch}/prices"), Some(&admin), Some(json!({"product_id": id, "amount": 1000}))).await;
+        assert_eq!(priced, StatusCode::CREATED);
+    }
+    let (_, listed) = call(&app, "GET", &format!("/api/v1/branches/{branch}/products"), Some(&admin), None).await;
+    let names: Vec<&str> = listed.as_array().unwrap().iter().map(|item| item["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["Nonna Test", "Flan", "Torta", "Bebida"], "{listed}");
+    assert_eq!(listed[0]["removables"], json!(["Tomate", "Queso"]));
+
+    let (_, catalog) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    let item = catalog.as_array().unwrap().iter().find(|item| item["id"] == burger_id.as_str()).unwrap().clone();
+    assert_eq!(item["category"], "Hamburguesas");
+    assert_eq!(item["description"], "Carne 180 g en pan brioche");
+    assert_eq!(item["ingredients"], "Tomate|Lechuga|Queso");
+    assert_eq!(item["removables"], "Tomate|Queso");
+}
+
+#[tokio::test]
+async fn the_admin_edits_a_product_sheet_and_a_bad_edit_changes_nothing() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let edit = format!("/api/v1/products/{burger}");
+    let sheet = json!({
+        "name": "Hamburguesa clásica",
+        "category": "Hamburguesas",
+        "description": "Con papas",
+        "ingredients": ["Tomate", "Cebolla", "Queso"],
+        "removables": ["Cebolla"]
+    });
+
+    let (denied, _) = call(&app, "POST", &edit, Some(&waiter), Some(sheet.clone())).await;
+    assert_eq!(denied, StatusCode::FORBIDDEN);
+    let (status, body) = call(&app, "POST", &edit, Some(&admin), Some(sheet)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Hamburguesa clásica");
+    assert_eq!(body["removables"], json!(["Cebolla"]));
+
+    let (status, error) = call(
+        &app,
+        "POST",
+        &edit,
+        Some(&admin),
+        Some(json!({"name": "Otra", "ingredients": ["Tomate"], "removables": ["Queso"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(code(&error), Some("REMOVABLE_NOT_INGREDIENT"));
+
+    let (_, catalog) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    let item = &catalog[0];
+    assert_eq!(item["name"], "Hamburguesa clásica");
+    assert_eq!(item["category"], "Hamburguesas");
+    assert_eq!(item["description"], "Con papas");
+    assert_eq!(item["ingredients"], "Tomate|Cebolla|Queso");
+    assert_eq!(item["removables"], "Cebolla");
+    assert_eq!(item["amount"], json!(3500));
+
+    let missing = "00000000-0000-0000-0000-000000000000";
+    let (status, _) = call(&app, "POST", &format!("/api/v1/products/{missing}"), Some(&admin), Some(json!({"name": "X"}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

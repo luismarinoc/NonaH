@@ -609,3 +609,71 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 .history-row.open { border-left-color: var(--info); }
 .now-grid { align-items: start; }
 .now-tile { align-content: start; }
+
+/* Admin menu: families on the left, product sheet on the right */
+.menu-admin { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(20rem, 1fr); gap: 1rem; align-items: start; }
+.menu-list { display: grid; gap: 1rem; }
+.family { display: grid; gap: 0.45rem; }
+.family h3 { margin: 0; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--brand-indigo); border-bottom: 2px solid var(--accent); padding-bottom: 0.3rem; }
+.menu-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.8rem;
+  background: var(--ink-950);
+  border-radius: 0.8rem;
+  padding: 0.6rem 0.8rem;
+  box-shadow: 0 1px 2px rgb(20 41 80 / 0.08);
+}
+.menu-row strong { display: block; }
+.menu-row small { color: var(--muted); }
+.menu-description { margin: 0.2rem 0 0; font-size: 0.85rem; color: var(--stone-200); }
+.menu-actions { display: flex; gap: 0.4rem; flex-shrink: 0; }
+.menu-actions button { min-height: 2.6rem; padding: 0 0.9rem; }
+.sheet {
+  position: sticky;
+  top: 0.5rem;
+  display: grid;
+  gap: 0.75rem;
+  background: var(--ink-950);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--brand-indigo);
+  border-radius: 1rem;
+  padding: 1rem;
+}
+.sheet h2 { margin: 0; font-size: 1.15rem; color: var(--brand-indigo); }
+.sheet textarea {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: 0.75rem;
+  background: var(--ink-800);
+  color: inherit;
+  font: inherit;
+  padding: 0.6rem 0.9rem;
+  resize: vertical;
+}
+.ingredients { border: 1px solid var(--line); border-radius: 0.8rem; padding: 0.6rem 0.75rem 0.75rem; margin: 0; display: grid; gap: 0.5rem; }
+.ingredients legend { padding: 0 0.3rem; font-weight: 600; }
+.ingredients .hint { margin: 0; font-size: 0.82rem; color: var(--muted); }
+.ingredient-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; }
+.ingredient-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
+.ingredient {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.4rem;
+  background: var(--ink-900);
+  border-radius: 0.6rem;
+  padding: 0.3rem 0.4rem 0.3rem 0.7rem;
+}
+.ingredient .toggle { min-height: 2.3rem; padding: 0 0.7rem; font-size: 0.82rem; background: var(--ink-800); }
+.ingredient.removable .toggle { background: var(--accent); color: var(--on-accent); font-weight: 700; }
+.ingredient .drop { min-height: 2.3rem; width: 2.3rem; padding: 0; background: transparent; border: 1px solid var(--line-strong); }
+.sheet-actions { display: flex; gap: 0.5rem; justify-content: flex-end; }
+.sheet-actions button { min-height: 3.2rem; }
+.sheet-actions button[hidden] { display: none; }
+.builder-about { flex-basis: 100%; margin: 0 0 0.2rem; font-size: 0.88rem; color: var(--muted); }
+@media (max-width: 900px) {
+  .menu-admin { grid-template-columns: 1fr; }
+  .sheet { position: static; }
+}

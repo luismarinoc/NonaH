@@ -32,6 +32,12 @@ async function api(method, path, body) {
       "Branch was not created": "Esa sucursal ya existe.",
       "Product was not created": "Ese producto ya existe.",
       "Username is not available": "Ese usuario ya existe.",
+      "Only listed ingredients can be removed": "Solo se puede quitar un ingrediente de la lista.",
+      "Each ingredient must be 40 characters or fewer, without |": "Cada ingrediente puede tener hasta 40 letras y sin el signo |.",
+      "A product takes up to 30 ingredients": "Un producto puede tener hasta 30 ingredientes.",
+      "Description must be 300 characters or fewer": "La descripción puede tener hasta 300 letras.",
+      "Family must be 40 characters or fewer": "La familia puede tener hasta 40 letras.",
+      "Name is required and must be 80 characters or fewer": "Escribí el nombre (hasta 80 letras).",
       "Ask an administrator to reopen this bill": "Pasaron más de 10 minutos. Pedile al administrador que la reabra.",
       "That number is not stored": "Ese número no se guarda. Escribí solo el número de operación de la máquina.",
       "This bill already has an operation number": "Esta mesa ya tiene número de operación.",
@@ -353,40 +359,221 @@ function setupScreen() {
   }
 
   async function menuScreen() {
-    screen("Carta", `<div id="priced"></div><form id="product" class="stack"><label>Producto<input name="name" required></label><label>Precio<input name="amount" inputmode="numeric" required></label><button class="primary" type="submit">Agregar</button></form><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName + " \u00b7 " + state.branchName });
-    await loadProducts();
-    document.querySelector("#product").onsubmit = async (event) => {
+    screen("Carta", `
+      <div class="menu-admin">
+        <section class="menu-list" id="priced" aria-label="Productos por familia"></section>
+        <form id="product" class="sheet" autocomplete="off">
+          <h2 id="sheet-title">Nuevo producto</h2>
+          <label>Familia<input name="category" list="families" maxlength="40" placeholder="Ej. Hamburguesas"></label>
+          <datalist id="families"></datalist>
+          <label>Nombre<input name="name" maxlength="80" required></label>
+          <label>Precio<input name="amount" inputmode="numeric" pattern="[0-9]*" required placeholder="Ej. 9500"></label>
+          <label>Descripción<textarea name="description" maxlength="300" rows="3" placeholder="Lo que el garzón le cuenta al cliente"></textarea></label>
+          <fieldset class="ingredients">
+            <legend>Ingredientes</legend>
+            <div class="ingredient-add">
+              <input id="ingredient-input" maxlength="40" placeholder="Ej. Tomate">
+              <button type="button" id="ingredient-add">Agregar</button>
+            </div>
+            <p class="hint">Marcá <strong>Se puede quitar</strong> en los que el cliente puede pedir sin.</p>
+            <ul class="ingredient-list" id="ingredient-list"></ul>
+          </fieldset>
+          <div class="sheet-actions">
+            <button type="button" id="sheet-cancel" hidden>Cancelar</button>
+            <button class="primary" type="submit" id="sheet-save">Guardar producto</button>
+          </div>
+          <p class="error"></p>
+        </form>
+      </div>`, { panelClass: "selling", back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName + " · " + state.branchName });
+    const form = document.querySelector("#product");
+    const list = document.querySelector("#ingredient-list");
+    const ingredientInput = document.querySelector("#ingredient-input");
+    let ingredients = [];
+    let editing = null;
+
+    function renderIngredients() {
+      list.replaceChildren();
+      if (ingredients.length === 0) {
+        const empty = document.createElement("li");
+        empty.className = "empty";
+        empty.textContent = "Sin ingredientes todavía.";
+        list.append(empty);
+      }
+      for (const entry of ingredients) {
+        const item = document.createElement("li");
+        item.className = "ingredient" + (entry.removable ? " removable" : "");
+        const name = document.createElement("span");
+        name.textContent = entry.name;
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "toggle";
+        toggle.textContent = entry.removable ? "Se puede quitar" : "Fijo";
+        toggle.setAttribute("aria-pressed", entry.removable ? "true" : "false");
+        toggle.onclick = () => {
+          entry.removable = !entry.removable;
+          renderIngredients();
+        };
+        const drop = document.createElement("button");
+        drop.type = "button";
+        drop.className = "drop";
+        drop.textContent = "×";
+        drop.setAttribute("aria-label", "Quitar " + entry.name + " de la lista");
+        drop.onclick = () => {
+          ingredients = ingredients.filter((other) => other !== entry);
+          renderIngredients();
+        };
+        item.append(name, toggle, drop);
+        list.append(item);
+      }
+    }
+    function addIngredient() {
+      const value = ingredientInput.value.trim();
+      if (!value) return;
+      if (!ingredients.some((entry) => entry.name.toLowerCase() === value.toLowerCase())) {
+        ingredients.push({ name: value, removable: true });
+      }
+      ingredientInput.value = "";
+      ingredientInput.focus();
+      renderIngredients();
+    }
+    document.querySelector("#ingredient-add").onclick = addIngredient;
+    ingredientInput.onkeydown = (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        addIngredient();
+      }
+    };
+    function resetSheet() {
+      editing = null;
+      form.reset();
+      ingredients = [];
+      document.querySelector("#sheet-title").textContent = "Nuevo producto";
+      document.querySelector("#sheet-save").textContent = "Guardar producto";
+      document.querySelector("#sheet-cancel").hidden = true;
+      renderIngredients();
+    }
+    function editSheet(product) {
+      editing = product;
+      form.elements.category.value = product.category === "Otros" ? "" : product.category;
+      form.elements.name.value = product.name;
+      form.elements.amount.value = String(product.amount || "");
+      form.elements.description.value = product.description || "";
+      const removable = new Set((product.removables || []).map((value) => value.toLowerCase()));
+      ingredients = (product.ingredients || []).map((name) => ({ name, removable: removable.has(name.toLowerCase()) }));
+      document.querySelector("#sheet-title").textContent = "Editar " + product.name;
+      document.querySelector("#sheet-save").textContent = "Guardar cambios";
+      document.querySelector("#sheet-cancel").hidden = false;
+      renderIngredients();
+      form.scrollIntoView({ behavior: "smooth", block: "start" });
+      form.elements.name.focus();
+    }
+    document.querySelector("#sheet-cancel").onclick = resetSheet;
+    form.onsubmit = async (event) => {
       event.preventDefault();
-      const form = new FormData(event.target);
+      const data = new FormData(form);
+      const amount = Number(String(data.get("amount") || "").replace(/\D/g, ""));
+      const sheet = {
+        name: String(data.get("name") || ""),
+        category: String(data.get("category") || ""),
+        description: String(data.get("description") || ""),
+        ingredients: ingredients.map((entry) => entry.name),
+        removables: ingredients.filter((entry) => entry.removable).map((entry) => entry.name),
+      };
       try {
-        const product = await api("POST", `/api/v1/companies/${state.companyId}/products`, { name: form.get("name") });
-        await api("POST", `/api/v1/branches/${state.branchId}/prices`, { product_id: product.id, amount: Number(form.get("amount")) });
-        event.target.reset();
-        await loadProducts();
+        let id;
+        if (editing) {
+          await api("POST", "/api/v1/products/" + editing.id, sheet);
+          id = editing.id;
+          if (amount !== editing.amount) {
+            await api("POST", `/api/v1/branches/${state.branchId}/prices`, { product_id: id, amount });
+          }
+        } else {
+          const product = await api("POST", `/api/v1/companies/${state.companyId}/products`, sheet);
+          id = product.id;
+          await api("POST", `/api/v1/branches/${state.branchId}/prices`, { product_id: id, amount });
+        }
+        resetSheet();
+        await loadProducts(editSheet);
+        showError({ message: "" });
       } catch (error) {
         showError(error);
       }
     };
+    renderIngredients();
+    await loadProducts(editSheet);
   }
 
-  async function loadProducts() {
+  async function loadProducts(onEdit) {
     const products = await api("GET", "/api/v1/branches/" + state.branchId + "/products");
-    const list = document.querySelector("#priced");
-    list.replaceChildren();
+    const box = document.querySelector("#priced");
+    box.replaceChildren();
+    const families = document.querySelector("#families");
+    if (families) families.replaceChildren();
+    const groups = new Map();
     for (const item of products) {
-      const row = document.createElement("p");
-      row.className = "row";
-      const label = document.createElement("span");
-      label.textContent = item.name + " \u00b7 " + money(item.amount);
-      const hide = document.createElement("button");
-      hide.type = "button";
-      hide.textContent = "Ocultar";
-      hide.onclick = async () => {
-        await api("POST", "/api/v1/products/" + item.id + "/disable", {});
-        await loadProducts();
-      };
-      row.append(label, hide);
-      list.append(row);
+      const family = item.category || "Otros";
+      if (!groups.has(family)) groups.set(family, []);
+      groups.get(family).push(item);
+    }
+    if (products.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = "Todavía no hay productos en esta sucursal.";
+      box.append(empty);
+    }
+    for (const [family, items] of groups) {
+      if (families && family !== "Otros") {
+        const option = document.createElement("option");
+        option.value = family;
+        families.append(option);
+      }
+      const section = document.createElement("section");
+      section.className = "family";
+      const head = document.createElement("h3");
+      head.textContent = family + " · " + items.length;
+      section.append(head);
+      for (const item of items) {
+        const row = document.createElement("article");
+        row.className = "menu-row";
+        const info = document.createElement("div");
+        const name = document.createElement("strong");
+        name.textContent = item.name;
+        const meta = document.createElement("small");
+        const count = (item.ingredients || []).length;
+        const removable = (item.removables || []).length;
+        meta.textContent = money(item.amount) + (count ? " · " + count + (count === 1 ? " ingrediente" : " ingredientes") + " · " + removable + (removable === 1 ? " se puede quitar" : " se pueden quitar") : " · sin ingredientes");
+        info.append(name, meta);
+        if (item.description) {
+          const description = document.createElement("p");
+          description.className = "menu-description";
+          description.textContent = item.description;
+          info.append(description);
+        }
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.textContent = "Editar";
+        edit.onclick = () => onEdit && onEdit(item);
+        const hide = document.createElement("button");
+        hide.type = "button";
+        hide.className = "back";
+        hide.textContent = "Ocultar";
+        let armed = false;
+        hide.onclick = async () => {
+          if (!armed) {
+            armed = true;
+            hide.textContent = "¿Seguro?";
+            return;
+          }
+          await api("POST", "/api/v1/products/" + item.id + "/disable", {});
+          await loadProducts(onEdit);
+        };
+        const actions = document.createElement("div");
+        actions.className = "menu-actions";
+        actions.append(edit, hide);
+        row.append(info, actions);
+        section.append(row);
+      }
+      box.append(section);
     }
   }
 
@@ -806,6 +993,12 @@ async function floor() {
     const title = document.createElement("strong");
     title.textContent = editing ? "Corregir " + item.name : item.name;
     builder.append(title);
+    if (item.description) {
+      const about = document.createElement("p");
+      about.className = "builder-about";
+      about.textContent = item.description;
+      builder.append(about);
+    }
     let chosen = choices.find((choice) => current.includes(choice)) || choices[0] || "";
     for (const choice of choices) {
       const chip = document.createElement("button");
