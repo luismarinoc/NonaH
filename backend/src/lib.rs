@@ -111,6 +111,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/bills/{id}/lines", post(add_line))
         .route("/api/v1/bills/{id}/lines/remove", post(remove_line))
         .route("/api/v1/bills/{id}/lines/{line_id}/quantity", post(set_line_quantity))
+        .route("/api/v1/bills/{id}/lines/{line_id}/note", post(set_line_note))
         .route("/api/v1/bills/{id}/close", post(close_bill))
         .route("/api/v1/bills/{id}/cancel", post(cancel_bill))
         .route("/api/v1/bills/{id}/reopen", post(reopen_bill))
@@ -1550,6 +1551,106 @@ async fn remove_line(
     }
     let detail = line_detail(1, &name, body.note.as_deref().unwrap_or("").trim());
     bill_event(&state, actor.user_id, company_id, branch_id, "bill.line_remove", bill_id, detail).await;
+    bill_summary(&state, bill_id, None).await
+}
+
+#[derive(Deserialize)]
+struct NoteBody {
+    note: Option<String>,
+}
+
+/// Corrects what was removed from a line after it was added. If the corrected
+/// line now matches another one, both become a single line. The kitchen sees
+/// it again because the instruction changed.
+async fn set_line_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((bill_id, line_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<NoteBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let note = body.note.as_deref().unwrap_or("").trim().to_string();
+    if note.chars().count() > 80 {
+        return error_response(StatusCode::BAD_REQUEST, "NOTE_TOO_LONG", "Note must be 80 characters or fewer");
+    }
+    let Ok(mut tx) = state.pool.begin().await else {
+        return internal();
+    };
+    let status = sqlx::query_scalar::<_, String>(
+        "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4 FOR UPDATE",
+    )
+    .bind(bill_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(actor.user_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let Ok(Some(status)) = status else {
+        return not_found();
+    };
+    if status != "open" {
+        return error_response(StatusCode::CONFLICT, "BILL_CLOSED", "Bill is not open");
+    }
+    let line = sqlx::query_as::<_, (Uuid, i32, i32, String, String)>(
+        "SELECT product_id, unit_amount, quantity, note, name FROM bill_lines WHERE id = $1 AND bill_id = $2 FOR UPDATE",
+    )
+    .bind(line_id)
+    .bind(bill_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let Ok(Some((product_id, unit_amount, quantity, before, name))) = line else {
+        return not_found();
+    };
+    if before == note {
+        drop(tx);
+        return bill_summary(&state, bill_id, None).await;
+    }
+    let twin = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM bill_lines
+         WHERE bill_id = $1 AND product_id = $2 AND unit_amount = $3 AND note = $4 AND id <> $5
+         FOR UPDATE",
+    )
+    .bind(bill_id)
+    .bind(product_id)
+    .bind(unit_amount)
+    .bind(&note)
+    .bind(line_id)
+    .fetch_optional(&mut *tx)
+    .await;
+    let Ok(twin) = twin else {
+        return internal();
+    };
+    let changed = match twin {
+        Some(twin_id) => {
+            let merged = sqlx::query("UPDATE bill_lines SET quantity = quantity + $2, ready = false WHERE id = $1")
+                .bind(twin_id)
+                .bind(quantity)
+                .execute(&mut *tx)
+                .await;
+            let removed = sqlx::query("DELETE FROM bill_lines WHERE id = $1")
+                .bind(line_id)
+                .execute(&mut *tx)
+                .await;
+            merged.is_ok() && removed.is_ok()
+        }
+        None => sqlx::query("UPDATE bill_lines SET note = $2, ready = false WHERE id = $1")
+            .bind(line_id)
+            .bind(&note)
+            .execute(&mut *tx)
+            .await
+            .is_ok(),
+    };
+    if !changed || tx.commit().await.is_err() {
+        return internal();
+    }
+    let describe = |value: &str| if value.is_empty() { "sin cambios".to_string() } else { value.to_string() };
+    let detail = format!("{name}: {} → {}", describe(&before), describe(&note));
+    bill_event(&state, actor.user_id, company_id, branch_id, "bill.line_note", bill_id, detail).await;
     bill_summary(&state, bill_id, None).await
 }
 

@@ -1259,3 +1259,84 @@ async fn each_order_is_marked_for_here_or_to_go_and_can_change_while_open() {
     let (_, events) = call(&app, "GET", &format!("/api/v1/branches/{branch}/events?waiter=garzon"), Some(&admin), None).await;
     assert!(events.as_array().unwrap().iter().any(|event| event["action"] == "bill.service" && event["detail"] == "Para llevar"));
 }
+
+#[tokio::test]
+async fn a_waiter_corrects_what_was_removed_from_a_line() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let other = waiter(&app, &admin, &company, &branch, "otro").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let (_, bill) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 1"}))).await;
+    let id = bill["id"].as_str().unwrap().to_string();
+    let (_, bill) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines"),
+        Some(&waiter),
+        Some(json!({"product_id": burger, "quantity": 2, "note": "Sin tomate"})),
+    )
+    .await;
+    let line = bill["lines"][0]["id"].as_str().unwrap().to_string();
+    let note = format!("/api/v1/bills/{id}/lines/{line}/note");
+
+    let (status, body) = call(&app, "POST", &note, Some(&waiter), Some(json!({"note": "Sin cebolla"}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(body["lines"][0]["note"], "Sin cebolla");
+    assert_eq!(body["lines"][0]["quantity"], json!(2));
+    assert_eq!(body["lines"][0]["ready"], json!(false));
+    assert_eq!(body["total"], json!(7000));
+
+    let long = "x".repeat(81);
+    let (status, error) = call(&app, "POST", &note, Some(&waiter), Some(json!({"note": long}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(code(&error), Some("NOTE_TOO_LONG"));
+    let (hidden, _) = call(&app, "POST", &note, Some(&other), Some(json!({"note": ""}))).await;
+    assert_eq!(hidden, StatusCode::NOT_FOUND);
+    let (_, still) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&waiter), None).await;
+    assert_eq!(still["lines"][0]["note"], "Sin cebolla");
+
+    let _ = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines"),
+        Some(&waiter),
+        Some(json!({"product_id": burger, "quantity": 1})),
+    )
+    .await;
+    let (status, body) = call(&app, "POST", &note, Some(&waiter), Some(json!({"note": ""}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let lines = body["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "{body}");
+    assert_eq!(lines[0]["note"], "");
+    assert_eq!(lines[0]["quantity"], json!(3));
+    assert_eq!(body["total"], json!(10500));
+
+    let merged = lines[0]["id"].as_str().unwrap().to_string();
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(closed, StatusCode::OK);
+    let (late, error) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines/{merged}/note"),
+        Some(&waiter),
+        Some(json!({"note": "Sin tomate"})),
+    )
+    .await;
+    assert_eq!(late, StatusCode::CONFLICT, "{error}");
+    assert_eq!(code(&error), Some("BILL_CLOSED"));
+
+    let (_, events) = call(&app, "GET", &format!("/api/v1/branches/{branch}/events?waiter=garzon"), Some(&admin), None).await;
+    let details: Vec<&str> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["action"] == "bill.line_note")
+        .map(|event| event["detail"].as_str().unwrap())
+        .collect();
+    assert_eq!(details, vec!["Hamburguesa: Sin cebolla → sin cambios", "Hamburguesa: Sin tomate → Sin cebolla"]);
+}

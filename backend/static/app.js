@@ -743,23 +743,24 @@ async function floor() {
     const note = document.querySelector("#line-note");
     if (note) note.value = "";
   }
-  function openBuilder(item, button) {
+  function openBuilder(item, button, editing) {
     const removables = splitList(item.removables);
     const choices = splitList(item.choices);
-    if (removables.length === 0 && choices.length === 0) {
+    const current = editing ? String(editing.note || "").split(",").map((part) => part.trim()).filter(Boolean) : [];
+    if (!editing && removables.length === 0 && choices.length === 0) {
       closeBuilder();
       addProduct(item, "");
       return;
     }
     document.querySelectorAll(".products button").forEach((node) => node.classList.remove("picked"));
-    button.classList.add("picked");
+    if (button) button.classList.add("picked");
     const builder = document.querySelector("#builder");
     builder.classList.add("open");
     builder.replaceChildren();
     const title = document.createElement("strong");
-    title.textContent = item.name;
+    title.textContent = editing ? "Corregir " + item.name : item.name;
     builder.append(title);
-    let chosen = choices[0] || "";
+    let chosen = choices.find((choice) => current.includes(choice)) || choices[0] || "";
     for (const choice of choices) {
       const chip = document.createElement("button");
       chip.type = "button";
@@ -773,11 +774,16 @@ async function floor() {
       };
       builder.append(chip);
     }
-    const removed = new Set();
+    const removed = new Set(removables.filter((ingredient) => current.includes("Sin " + ingredient)));
+    const note = document.querySelector("#line-note");
+    if (editing) {
+      const known = new Set([...choices, ...removables.map((ingredient) => "Sin " + ingredient)]);
+      note.value = current.filter((part) => !known.has(part)).join(", ");
+    }
     for (const ingredient of removables) {
       const chip = document.createElement("button");
       chip.type = "button";
-      chip.className = "chip";
+      chip.className = "chip" + (removed.has(ingredient) ? " on" : "");
       chip.textContent = "Sin " + ingredient;
       chip.onclick = () => {
         if (removed.has(ingredient)) removed.delete(ingredient);
@@ -789,17 +795,38 @@ async function floor() {
     const add = document.createElement("button");
     add.type = "button";
     add.className = "add";
-    add.textContent = "Agregar";
-    add.onclick = () => {
+    add.textContent = editing ? "Guardar cambios" : "Agregar";
+    add.onclick = async () => {
       const parts = [];
       if (chosen) parts.push(chosen);
-      for (const ingredient of removed) parts.push("Sin " + ingredient);
-      const typed = document.querySelector("#line-note").value.trim();
+      for (const ingredient of removables) if (removed.has(ingredient)) parts.push("Sin " + ingredient);
+      const typed = note.value.trim();
       if (typed) parts.push(typed);
+      if (editing) {
+        closeBuilder();
+        try {
+          bill = await api("POST", "/api/v1/bills/" + bill.id + "/lines/" + editing.id + "/note", { note: parts.join(", ") });
+          renderBill();
+          await renderOpen();
+          flash(item.name + " corregido.");
+        } catch (error) {
+          showError(error);
+        }
+        return;
+      }
       addProduct(item, parts.join(", "));
       closeBuilder();
     };
     builder.append(add);
+    if (editing) {
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "chip";
+      cancel.textContent = "Cancelar";
+      cancel.onclick = closeBuilder;
+      builder.append(cancel);
+      builder.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
   }
   async function addProduct(item, note) {
     if (!hasTable()) {
@@ -911,6 +938,15 @@ async function floor() {
       more.setAttribute("aria-label", "Uno más");
       more.onclick = () => setQuantity(line, line.quantity + 1);
       stepper.append(less, qty, more);
+      const product = catalog.find((entry) => entry.id === line.product_id);
+      if (product && (splitList(product.removables).length || splitList(product.choices).length)) {
+        const edit = document.createElement("button");
+        edit.type = "button";
+        edit.className = "line-edit";
+        edit.textContent = "Editar";
+        edit.onclick = () => openBuilder(product, null, line);
+        stepper.prepend(edit);
+      }
       const head = document.createElement("div");
       head.className = "line-head";
       head.append(body, value);

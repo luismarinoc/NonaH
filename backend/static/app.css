@@ -530,3 +530,13 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 .ticket .day-panel { margin: 0; }
 .tables-zone .new-table.open { margin: 0.2rem 0 0.4rem; }
 .catalog-side .flash { margin: 0.4rem 0 0; }
+
+.stepper .line-edit {
+  margin-right: auto;
+  min-height: 2.6rem;
+  padding: 0 0.9rem;
+  background: transparent;
+  border: 1px dashed var(--line-strong);
+  color: var(--stone-100);
+  font-size: 0.9rem;
+}
