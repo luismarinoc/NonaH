@@ -971,7 +971,7 @@ fn the_loud_button_is_the_one_the_waiter_can_use() {
         "closing steps back while something is waiting"
     );
     assert!(
-        script.contains("<button id=\"send\" type=\"button\" disabled>"),
+        script.contains("<button id=\"send\" type=\"button\" disabled hidden>"),
         "the markup does not start with two competing primary buttons"
     );
     let style = include_str!("../static/app.css");
@@ -991,4 +991,12 @@ fn the_quantity_controls_work_on_the_product_total_not_on_one_row() {
     assert!(script.contains("setQuantity(line, total + 1)"));
     assert!(script.contains("input.value = String(total)"));
     assert!(!script.contains("setQuantity(line, line.quantity"));
+}
+
+#[test]
+fn the_send_button_is_absent_when_nothing_waits_for_the_kitchen() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("send.hidden = !pending;"));
+    let styles = include_str!("../static/app.css");
+    assert!(styles.contains("#send[hidden]"));
 }

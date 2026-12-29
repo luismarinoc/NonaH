@@ -1570,7 +1570,7 @@ async function floor(options = {}) {
           <span class="kpi-label">Total a pagar</span>
           <strong id="total"></strong>
         </div>
-        <button id="send" type="button" disabled>Enviar a cocina</button>
+        <button id="send" type="button" disabled hidden>Enviar a cocina</button>
         <button class="primary" id="close" type="button">Cerrar cuenta</button>
         <label class="quiet-field">Nota extra<input id="line-note" maxlength="80" autocomplete="off" placeholder="Opcional"></label>
         <div class="quiet">
@@ -1937,6 +1937,7 @@ async function floor(options = {}) {
     const pending = open && draftCount > 0;
     send.textContent = pending ? "Enviar a cocina (" + draftCount + ")" : "Enviar a cocina";
     send.disabled = !pending;
+    send.hidden = !pending;
     send.classList.toggle("primary", pending);
     close.classList.toggle("primary", !pending);
     close.disabled = !open;
