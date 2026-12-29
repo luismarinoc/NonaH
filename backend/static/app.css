@@ -4,38 +4,35 @@
   --brand-stone: #B8BECB;
   --brand-vermilion: #E93D0D;
 
-  /* Surfaces, darkest to lightest, all derived from Deep Indigo */
-  --ink-950: #081329;
-  --ink-900: #0d1c3b;
-  --ink-850: #142950;
-  --ink-800: #1a335f;
-  --ink-750: #213d6f;
-  --ink-700: #2a4880;
-  --line: #2d4777;
-  --line-strong: #4a6398;
+  /* Light scope: Stone Grey page, light cards, Deep Indigo text */
+  --ink-950: #f4f5f8;
+  --ink-900: #e4e7ec;
+  --ink-850: #dde1e8;
+  --ink-800: #d0d5de;
+  --ink-750: #ffffff;
+  --ink-700: #c9ced8;
+  --line: #b1b8c8;
+  --line-strong: #8790a6;
 
-  /* Text */
-  --text: #f4f6fa;
-  --stone-100: #e7eaf0;
-  --stone-200: #d3d8e1;
+  --text: #142950;
+  --stone-100: #142950;
+  --stone-200: #33466d;
   --stone: #B8BECB;
-  --muted: #95a0b6;
+  --muted: #56627c;
 
-  /* Action */
   --accent: #E93D0D;
-  --accent-hover: #ff4f1f;
-  --accent-soft: rgb(233 61 13 / 0.18);
-  --accent-text: #ff9a78;
+  --accent-hover: #d13509;
+  --accent-soft: rgb(233 61 13 / 0.12);
+  --accent-text: #b4300a;
   --on-accent: #ffffff;
 
-  /* Status */
-  --ok: #2fae78;
-  --ok-text: #7fe0b1;
-  --warn: #f2a93b;
+  --ok: #1f8a5b;
+  --ok-text: #157047;
+  --warn: #b7791f;
   --danger: #c2321d;
-  --danger-text: #ffb3a3;
-  --info: #8fb4ff;
-  --violet: #c3a6ff;
+  --danger-text: #a3200f;
+  --info: #2f5fb3;
+  --violet: #6b46c1;
 }
 
 :root {
@@ -422,3 +419,63 @@ button.less {
 .day-op { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.4rem; width: 100%; }
 .day-op input { min-height: 2.6rem; }
 .day-locked { font-size: 0.8rem; }
+
+/* Deep Indigo scope: the ticket and dialogs read as the receipt. */
+.ticket,
+.modal-box {
+  --ink-950: #0d1c3b;
+  --ink-900: #0d1c3b;
+  --ink-850: #142950;
+  --ink-800: #1a335f;
+  --ink-750: #213d6f;
+  --ink-700: #2a4880;
+  --line: #2d4777;
+  --line-strong: #4a6398;
+  --text: #f4f6fa;
+  --stone-100: #e7eaf0;
+  --stone-200: #d3d8e1;
+  --muted: #a9b2c4;
+  --accent-text: #ff9a78;
+  --ok-text: #7fe0b1;
+  --danger-text: #ffb3a3;
+  color: var(--text);
+}
+
+/* Light theme refinements */
+body {
+  background:
+    radial-gradient(900px 420px at 10% -10%, rgb(255 255 255 / 0.55) 0%, transparent 60%),
+    radial-gradient(700px 380px at 100% 0%, rgb(20 41 80 / 0.10) 0%, transparent 55%),
+    var(--brand-stone);
+}
+.panel { box-shadow: 0 18px 40px rgb(20 41 80 / 0.14); border-color: var(--line); }
+h1 { color: var(--brand-indigo); }
+.ticket { border-color: var(--brand-indigo); box-shadow: 0 16px 36px rgb(20 41 80 / 0.28); }
+.tables-zone { background: var(--ink-900); border-color: var(--line); border-top: 3px solid var(--brand-indigo); }
+.menu-zone { background: var(--ink-850); border-color: var(--line); border-top: 3px solid var(--accent); }
+.zone-head h2 { color: var(--brand-indigo); }
+.zone-head span { color: var(--muted); }
+.categories button { border-color: var(--line-strong); color: var(--brand-indigo); background: var(--ink-950); }
+.categories button.active { border-color: var(--accent); }
+.products button {
+  background: var(--ink-750);
+  color: var(--brand-indigo);
+  box-shadow: 0 1px 2px rgb(20 41 80 / 0.10);
+}
+.products button .amount { color: var(--muted); }
+.products button.picked { background: var(--accent-soft); border-color: var(--accent); }
+.tables-zone .open-bills button { background: var(--ink-950); border-color: var(--line-strong); color: var(--brand-indigo); }
+.tables-zone .open-bills button span { color: var(--stone-200); }
+.tables-zone .open-bills button.active { background: var(--brand-indigo); color: #ffffff; border-color: var(--brand-indigo); }
+.tables-zone .open-bills button.active span,
+.tables-zone .open-bills button.active small { color: #d3d8e1; }
+.builder.open { background: var(--ink-950); }
+.builder button.chip { background: var(--ink-850); color: var(--brand-indigo); }
+.builder button.chip.on { background: var(--danger); color: #ffffff; }
+button { color: var(--brand-indigo); }
+button.back { color: var(--brand-indigo); border-color: var(--line-strong); }
+.ticket button, .modal-box button { color: var(--text); }
+button.primary, .builder button.add { color: var(--on-accent); }
+button.primary:hover, .builder button.add:hover { background: var(--accent-hover); }
+.kpi, .now-tile, .move, .day-stat, .day-bill { box-shadow: 0 1px 2px rgb(20 41 80 / 0.08); }
+.flash { color: var(--accent-text); }

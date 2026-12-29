@@ -4,38 +4,35 @@
   --brand-stone: #B8BECB;
   --brand-vermilion: #E93D0D;
 
-  /* Surfaces, darkest to lightest, all derived from Deep Indigo */
-  --ink-950: #081329;
-  --ink-900: #0d1c3b;
-  --ink-850: #142950;
-  --ink-800: #1a335f;
-  --ink-750: #213d6f;
-  --ink-700: #2a4880;
-  --line: #2d4777;
-  --line-strong: #4a6398;
+  /* Light scope: Stone Grey page, light cards, Deep Indigo text */
+  --ink-950: #f4f5f8;
+  --ink-900: #e4e7ec;
+  --ink-850: #dde1e8;
+  --ink-800: #d0d5de;
+  --ink-750: #ffffff;
+  --ink-700: #c9ced8;
+  --line: #b1b8c8;
+  --line-strong: #8790a6;
 
-  /* Text */
-  --text: #f4f6fa;
-  --stone-100: #e7eaf0;
-  --stone-200: #d3d8e1;
+  --text: #142950;
+  --stone-100: #142950;
+  --stone-200: #33466d;
   --stone: #B8BECB;
-  --muted: #95a0b6;
+  --muted: #56627c;
 
-  /* Action */
   --accent: #E93D0D;
-  --accent-hover: #ff4f1f;
-  --accent-soft: rgb(233 61 13 / 0.18);
-  --accent-text: #ff9a78;
+  --accent-hover: #d13509;
+  --accent-soft: rgb(233 61 13 / 0.12);
+  --accent-text: #b4300a;
   --on-accent: #ffffff;
 
-  /* Status */
-  --ok: #2fae78;
-  --ok-text: #7fe0b1;
-  --warn: #f2a93b;
+  --ok: #1f8a5b;
+  --ok-text: #157047;
+  --warn: #b7791f;
   --danger: #c2321d;
-  --danger-text: #ffb3a3;
-  --info: #8fb4ff;
-  --violet: #c3a6ff;
+  --danger-text: #a3200f;
+  --info: #2f5fb3;
+  --violet: #6b46c1;
 }
 
 :root {
@@ -46,7 +43,7 @@
 }
 
 * { box-sizing: border-box; }
-body { margin: 0; }
+body { margin: 0; background: var(--brand-stone); }
 main { max-width: 70rem; margin: auto; padding: 1.5rem; }
 h1 { font-size: 2.5rem; }
 ul { list-style: none; padding: 0; display: grid; gap: 1rem; }
@@ -54,3 +51,5 @@ li { padding: 1.25rem; border: 1px solid var(--muted); border-radius: 0.75rem; }
 .table { display: block; color: var(--accent); font-size: 1.25rem; }
 .item { display: block; font-size: 2rem; font-weight: 700; }
 #status { color: var(--stone-200); }
+
+li { background: var(--ink-950); border-color: var(--line); box-shadow: 0 1px 2px rgb(20 41 80 / 0.10); }
