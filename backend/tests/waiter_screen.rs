@@ -1054,18 +1054,19 @@ fn the_company_menu_lives_at_the_start_and_the_branch_keeps_only_its_own() {
     assert!(home.contains("() => usersScreen(item)]"));
 
     let branch = part("function localHome(", "async function menuScreen(");
-    for own in ["Personal", "Ahora en el local", "Cocina", "Ventas por período", "Datos de la sucursal"] {
+    for own in ["Personal", "Ahora en el local", "Cocina", "Ventas por período"] {
         assert!(branch.contains(&format!("[\"{own}\"")), "{own}");
     }
+    assert!(!branch.contains("Datos de la sucursal"));
     assert!(!branch.contains("Carta") && !branch.contains("Categorías"));
 
     // The menu belongs to the company: nothing in it depends on a branch.
     assert!(!part("async function menuScreen(", "const ROLE_LABELS").contains("branchId"));
 
-    // Staff shows and creates people of the open branch only.
+    // Staff shows people of the open branch only.
     let staff = part("async function staffScreen(", "function periodScreen(");
     assert!(!staff.contains("<select id=\"staff-branch\""));
-    assert!(staff.contains("branch_id: state.branchId"));
+    assert!(staff.contains("/api/v1/branches/\" + state.branchId + \"/staff"));
     assert!(staff.contains("ROLE_LABELS[person.role]"));
 }
 
@@ -1077,7 +1078,9 @@ fn the_start_screen_opens_branches_from_their_cards_only() {
         &script[start..start + script[start..].find(to).unwrap()]
     };
     let home = part("function companyHome(", "function shiftDay(");
-    assert!(home.contains("newBranch(item.company)"));
+    assert!(home.contains("manage.textContent = \"Sucursal\""));
+    assert!(home.contains("manage.onclick = () => branchesScreen(item)"));
+    assert!(!home.contains("Nueva sucursal"));
     assert!(!home.contains("localHome("), "branches are not repeated under Sucursales");
 
     // The card is the way in; without figures the names still open the branch.
@@ -1085,4 +1088,47 @@ fn the_start_screen_opens_branches_from_their_cards_only() {
     assert!(summary.contains("for (const branch of item.branches)"));
     assert!(summary.contains("localHome(item.company, branch)"));
     assert!(script.contains("if (branch) tile.onclick = () => localHome(item.company, branch);"));
+}
+
+#[test]
+fn the_branch_staff_is_only_looked_at_and_people_are_managed_in_users() {
+    let script = include_str!("../static/app.js");
+    let part = |from: &str, to: &str| {
+        let start = script.find(from).unwrap();
+        &script[start..start + script[start..].find(to).unwrap()]
+    };
+    let staff = part("async function staffScreen(", "function periodScreen(");
+    for control in ["<form", "<input", "\"button\"", "\"POST\"", "Cortar acceso"] {
+        assert!(!staff.contains(control), "Personal must not offer {control}");
+    }
+
+    // Cutting access has no undo, so it moved to Usuarios and asks first.
+    let users = part("async function loadPeople(", "async function staffScreen(");
+    let asks = users.find("cut.textContent = \"¿Seguro? Cortar acceso\"").unwrap();
+    let cuts = users.find("\"/api/v1/users/\" + person.id + \"/disable\"").unwrap();
+    assert!(asks < cuts);
+}
+
+#[test]
+fn branches_are_renamed_and_created_in_their_own_maintenance_screen() {
+    let script = include_str!("../static/app.js");
+    let part = |from: &str, to: &str| {
+        let start = script.find(from).unwrap();
+        &script[start..start + script[start..].find(to).unwrap()]
+    };
+    let screen = part("async function branchesScreen(", "async function branchDataScreen(");
+    assert!(screen.contains("Nueva sucursal"));
+    assert!(screen.contains("\"/api/v1/companies/\" + item.company.id + \"/branches\""));
+    assert!(screen.contains("save.textContent = \"Cambiar nombre\""));
+
+    // The API replaces the whole branch, so a rename sends back what it keeps.
+    for kept in ["address: branch.address", "phone: branch.phone", "timezone: branch.timezone"] {
+        assert!(screen.contains(kept), "{kept}");
+    }
+    // Address, phone and time zone are still reachable, from here only.
+    assert!(screen.contains("branchDataScreen(item, branch)"));
+
+    // The API takes codes of 20 characters: longer names must not break later edits.
+    assert!(script.contains("const branchCode = (name) => [...name].slice(0, 20).join(\"\").trim();"));
+    assert!(!script.contains("code: name,\n          name,\n          timezone"));
 }

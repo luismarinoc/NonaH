@@ -88,6 +88,12 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
   Check: Carta and Categorías open from the company start screen; the branch menu keeps Personal, Ahora en el local, Cocina, Ventas por período and Datos de la sucursal; Personal shows and creates people of the open branch only.
 - S14. "en Sucursal solo quiero que aparezca Nueva sucursal, ya que arriba aparecen todas las sucursales y yo, al darle clic, me voy a la sucursal."
   Check: Sucursales on the start screen holds only Nueva sucursal; the cards open each branch, and if the figures cannot be read the names take their place.
+- S15. "Cuando entro a Personal, solo quiero visualizar el personal, quién es quién. Porque hay una sección donde está por usuario, ahí es donde yo puedo hacer los cambios y todo. Aquí no quiero hacer nada, solo visualizar el personal."
+  Check: Personal lists name and role of the open branch, with no form or button; Cortar acceso, which lived only there, is in Usuarios and asks before cutting. This replaces the "creates people" part of S13.
+- S16. "El botón Nueva sucursal, necesito que diga Sucursal. Y ese botón es para la mantención de las sucursales, cambiar los nombres de las sucursales y crear adentro las sucursales." and "El botón Datos de la sucursal ya no lo quiero."
+  Check: the start screen button reads Sucursal and opens a screen that renames and creates branches; the branch menu has no Datos de la sucursal; address, phone and time zone, edited only there, open from Más datos in the new screen; a rename keeps them.
+- T19 [S16] parent — RED: the old button and menu entry.
+- T18 [S15] parent — RED: Personal offering a form.
 - T17 [S14] parent — RED: the branch names repeated in `companyHome`.
 - T16 [S13] parent — `GET /api/v1/companies/{id}/products` and `POST /api/v1/companies/{id}/prices` serve the menu without a branch; the branch routes stay. RED: 405 and the missing company buttons.
 - T15 [S12] parent — the server suggests, because a waiter cannot see colleagues' tables.

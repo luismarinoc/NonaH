@@ -274,11 +274,11 @@ function setupScreen() {
       backLabel: state.companies.length > 1 ? "Empresas" : "Salir",
     });
     const list = document.querySelector("#branches");
-    const create = document.createElement("button");
-    create.className = "back";
-    create.textContent = "Nueva sucursal";
-    create.onclick = () => newBranch(item.company);
-    list.append(create);
+    const manage = document.createElement("button");
+    manage.type = "button";
+    manage.textContent = "Sucursal";
+    manage.onclick = () => branchesScreen(item);
+    list.append(manage);
     // What every branch shares: one menu, its categories and the people.
     for (const [label, open] of [
       ["Carta", () => menuScreen(item)],
@@ -512,6 +512,9 @@ function setupScreen() {
     };
   }
 
+  // The API takes branch codes of up to 20 characters.
+  const branchCode = (name) => [...name].slice(0, 20).join("").trim();
+
   function newBranch(company) {
     screen("Nueva sucursal", `
       <form id="branch" class="stack">
@@ -524,7 +527,7 @@ function setupScreen() {
       try {
         const name = String(new FormData(event.target).get("name")).trim();
         const branch = await api("POST", `/api/v1/companies/${company.id}/branches`, {
-          code: name,
+          code: branchCode(name),
           name,
           timezone: "America/Santiago",
         });
@@ -551,7 +554,6 @@ function setupScreen() {
       ["Ahora en el local", () => dayScreen()],
       ["Cocina", () => location.assign("/kitchen.html?branch=" + encodeURIComponent(state.branchId))],
       ["Ventas por período", () => periodScreen()],
-      ["Datos de la sucursal", () => branchDataScreen()],
     ]) {
       const button = document.createElement("button");
       button.textContent = item[0];
@@ -1059,6 +1061,27 @@ function setupScreen() {
         };
         tile.append(assign);
       }
+      // There is no way back from here, so the first tap only asks.
+      const cut = el("button", "back", "Cortar acceso");
+      cut.type = "button";
+      cut.setAttribute("aria-label", "Cortar acceso a " + person.username);
+      let sure = false;
+      cut.onclick = async () => {
+        if (!sure) {
+          sure = true;
+          cut.textContent = "¿Seguro? Cortar acceso";
+          cut.setAttribute("aria-label", "Confirmar: cortar acceso a " + person.username);
+          return;
+        }
+        try {
+          await api("POST", "/api/v1/users/" + person.id + "/disable", {});
+          await loadPeople(item, roleOptions);
+          showOk(person.username + " ya no puede entrar.");
+        } catch (error) {
+          showError(error);
+        }
+      };
+      tile.append(cut);
       box.append(tile);
     }
   }
@@ -1069,8 +1092,99 @@ function setupScreen() {
     ["Pacific/Easter", "Isla de Pascua"],
   ];
 
-  async function branchDataScreen() {
-    const back = () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName });
+  // Branch maintenance: rename the ones there are and create new ones.
+  async function branchesScreen(item) {
+    screen("Sucursales", `
+      <div class="menu-admin">
+        <section class="menu-list" id="branch-list" aria-label="Sucursales de la empresa"></section>
+        <form id="new-branch" class="sheet" autocomplete="off">
+          <h2>Nueva sucursal</h2>
+          <label>Nombre<input name="name" maxlength="80" required placeholder="Ej. Providencia"></label>
+          <div class="sheet-actions"><button class="primary" type="submit">Crear sucursal</button></div>
+          <p class="error"></p>
+        </form>
+      </div>`, { panelClass: "selling", back: () => companyHome(item), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: item.company.name });
+    const form = document.querySelector("#new-branch");
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      const name = form.elements.name.value.trim();
+      if (!name) return;
+      try {
+        await api("POST", "/api/v1/companies/" + item.company.id + "/branches", { code: branchCode(name), name, timezone: "America/Santiago" });
+        form.reset();
+        await loadBranches(item);
+        showOk("Sucursal " + name + " creada.");
+      } catch (error) {
+        showError(error);
+      }
+    };
+    try {
+      await loadBranches(item);
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  async function loadBranches(item) {
+    item.branches = await api("GET", "/api/v1/companies/" + item.company.id + "/branches");
+    const box = document.querySelector("#branch-list");
+    if (!box) return;
+    box.replaceChildren();
+    if (item.branches.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = "Todavía no hay sucursales.";
+      box.append(empty);
+    }
+    for (const branch of item.branches) {
+      const row = document.createElement("form");
+      row.className = "menu-row category-row";
+      const info = document.createElement("div");
+      const name = document.createElement("input");
+      name.value = branch.name;
+      name.maxLength = 80;
+      name.required = true;
+      name.setAttribute("aria-label", "Nombre de " + branch.name);
+      const meta = document.createElement("small");
+      meta.textContent = [branch.address, branch.phone].filter(Boolean).join(" · ") || "Sin dirección ni teléfono";
+      info.append(name, meta);
+      const actions = document.createElement("div");
+      actions.className = "menu-actions";
+      const save = document.createElement("button");
+      save.type = "submit";
+      save.textContent = "Cambiar nombre";
+      save.disabled = true;
+      name.oninput = () => {
+        save.disabled = name.value.trim() === branch.name || !name.value.trim();
+      };
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "back";
+      more.textContent = "Más datos";
+      more.setAttribute("aria-label", "Más datos de " + branch.name);
+      more.onclick = () => branchDataScreen(item, branch);
+      row.onsubmit = async (event) => {
+        event.preventDefault();
+        const next = name.value.trim();
+        if (!next || next === branch.name) return;
+        // A code taken from the name follows it, so the old name can be used again.
+        const code = branchCode(branch.code === branch.name || branch.code === branchCode(branch.name) ? next : branch.code);
+        try {
+          await api("POST", "/api/v1/branches/" + branch.id, { name: next, code, address: branch.address, phone: branch.phone, timezone: branch.timezone });
+          await loadBranches(item);
+          showOk(branch.name + " ahora se llama " + next + ".");
+        } catch (error) {
+          showError(error);
+        }
+      };
+      actions.append(save, more);
+      row.append(info, actions);
+      box.append(row);
+    }
+  }
+
+  async function branchDataScreen(item, branch) {
+    const back = () => branchesScreen(item);
     screen("Datos de la sucursal", `
       <form id="branch-data" class="sheet branch-sheet" autocomplete="off">
         <label>Nombre<input name="name" maxlength="80" required></label>
@@ -1081,17 +1195,17 @@ function setupScreen() {
         <p class="hint">La zona horaria decide qué cuenta como “hoy” en las ventas de esta sucursal.</p>
         <div class="sheet-actions"><button type="button" id="branch-cancel">Volver</button><button class="primary" type="submit">Guardar cambios</button></div>
         <p class="error"></p>
-      </form>`, { back, backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName, branch: state.branchName });
+      </form>`, { back, backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: item.company.name, branch: branch.name });
     document.querySelector("#branch-cancel").onclick = back;
     const form = document.querySelector("#branch-data");
     let branches;
     try {
-      branches = await api("GET", "/api/v1/companies/" + state.companyId + "/branches");
+      branches = await api("GET", "/api/v1/companies/" + item.company.id + "/branches");
     } catch (error) {
       showError(error);
       return;
     }
-    const current = branches.find((branch) => branch.id === state.branchId);
+    const current = branches.find((entry) => entry.id === branch.id);
     if (!current) {
       showError({ message: "No se encontró la sucursal." });
       return;
@@ -1113,19 +1227,13 @@ function setupScreen() {
       event.preventDefault();
       const data = new FormData(form);
       try {
-        const saved = await api("POST", "/api/v1/branches/" + state.branchId, {
+        await api("POST", "/api/v1/branches/" + branch.id, {
           name: String(data.get("name") || ""),
           code: String(data.get("code") || ""),
           address: String(data.get("address") || ""),
           phone: String(data.get("phone") || ""),
           timezone: String(data.get("timezone") || ""),
         });
-        state.branchName = saved.name;
-        for (const entry of state.companies || []) {
-          for (const branch of entry.branches) {
-            if (branch.id === saved.id) Object.assign(branch, saved);
-          }
-        }
         showOk("Datos guardados.");
       } catch (error) {
         showError(error);
@@ -1133,28 +1241,17 @@ function setupScreen() {
     };
   }
 
+  // Who works here, to look at: people are managed in Usuarios.
   async function staffScreen() {
-    screen("Personal", `<div id="staff"></div><form id="waiter" class="stack"><label>Rol<select name="role"><option value="waiter">Garz\u00f3n</option><option value="kitchen">Cocina</option></select></label><label>Usuario<input name="username" autocomplete="off" required></label><label>Contrase\u00f1a temporal<input name="password" type="password" minlength="12" required></label><button class="primary" type="submit">Crear</button></form><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName, branch: state.branchName });
-    await loadStaff();
-    document.querySelector("#waiter").onsubmit = async (event) => {
-      event.preventDefault();
-      const form = new FormData(event.target);
-      try {
-        const user = await api("POST", "/api/v1/users", { username: form.get("username"), temporary_password: form.get("password") });
-        await api("POST", "/api/v1/memberships", { user_id: user.id, company_id: state.companyId, role: "member" });
-        await api("POST", "/api/v1/assignments", { user_id: user.id, branch_id: state.branchId, role: form.get("role") });
-        event.target.reset();
-        await loadStaff();
-      } catch (error) {
-        showError(error);
-      }
-    };
-  }
-
-  async function loadStaff() {
-    const staff = await api("GET", "/api/v1/branches/" + state.branchId + "/staff");
+    screen("Personal", `<div id="staff"></div><p class="error"></p>`, { back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName, branch: state.branchName });
     const list = document.querySelector("#staff");
-    list.replaceChildren();
+    let staff;
+    try {
+      staff = await api("GET", "/api/v1/branches/" + state.branchId + "/staff");
+    } catch (error) {
+      showError(error);
+      return;
+    }
     if (staff.length === 0) {
       const empty = document.createElement("p");
       empty.className = "empty";
@@ -1164,16 +1261,11 @@ function setupScreen() {
     for (const person of staff) {
       const row = document.createElement("p");
       row.className = "row";
-      const label = document.createElement("span");
-      label.textContent = person.username + " \u00b7 " + (ROLE_LABELS[person.role] || person.role);
-      const cut = document.createElement("button");
-      cut.type = "button";
-      cut.textContent = "Cortar acceso";
-      cut.onclick = async () => {
-        await api("POST", "/api/v1/users/" + person.id + "/disable", {});
-        await loadStaff();
-      };
-      row.append(label, cut);
+      const name = document.createElement("strong");
+      name.textContent = person.username;
+      const role = document.createElement("span");
+      role.textContent = ROLE_LABELS[person.role] || person.role;
+      row.append(name, role);
       list.append(row);
     }
   }
