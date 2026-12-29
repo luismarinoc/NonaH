@@ -540,3 +540,24 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   color: var(--stone-100);
   font-size: 0.9rem;
 }
+
+/* Arrival number on each open table */
+.tables-zone .open-bills button { position: relative; padding-left: 2.6rem; }
+.tables-zone .open-bills button.add-table { padding-left: 0.8rem; }
+.tables-zone .open-bills button .arrival {
+  position: absolute;
+  left: 0.55rem;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 999px;
+  background: var(--brand-indigo);
+  color: #ffffff;
+  font-size: 0.85rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.tables-zone .open-bills button.active .arrival { background: var(--accent); color: var(--on-accent); }

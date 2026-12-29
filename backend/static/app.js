@@ -1076,7 +1076,12 @@ async function floor() {
     add.textContent = "+ Nueva mesa";
     add.onclick = () => showTableForm(true);
     list.append(add);
+    // Arrival number: the counter is 0, every other table counts 1, 2, 3...
+    // in the order it arrived (the server already sends them that way).
+    let arrival = 0;
     for (const item of openTables) {
+      const isCounter = (item.table_label || "").trim().toLowerCase() === "mostrador";
+      const number = isCounter ? 0 : ++arrival;
       const button = document.createElement("button");
       button.type = "button";
       const chipName = document.createElement("strong");
@@ -1085,6 +1090,11 @@ async function floor() {
       chipTotal.textContent = money(item.total);
       const chipWait = document.createElement("small");
       chipWait.textContent = waitLabel(item.minutes_open);
+      const badge = document.createElement("span");
+      badge.className = "arrival";
+      badge.textContent = String(number);
+      badge.setAttribute("aria-label", isCounter ? "Mostrador" : "Llegó en el lugar " + number);
+      button.prepend(badge);
       button.append(chipName, chipTotal, chipWait);
       if (item.service === "takeaway") {
         const togo = document.createElement("em");
