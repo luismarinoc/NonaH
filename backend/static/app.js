@@ -1061,11 +1061,13 @@ async function floor() {
     }
   }, 5000);
   let openTables = [];
+  const LATE_TABLE_MINUTES = 90;
   function waitLabel(minutes) {
     const value = Number(minutes) || 0;
     if (value < 1) return "recién llegó";
     if (value < 60) return value + " min";
-    return Math.floor(value / 60) + " h " + (value % 60) + " min";
+    const rest = value % 60;
+    return Math.floor(value / 60) + " h" + (rest ? " " + rest + " min" : "");
   }
   async function renderOpen() {
     openTables = await api("GET", "/api/v1/bills/open");
@@ -1091,6 +1093,15 @@ async function floor() {
       chipTotal.textContent = money(item.total);
       const chipWait = document.createElement("small");
       chipWait.textContent = waitLabel(item.minutes_open);
+      // A table open for more than 90 minutes gets a warning band on top.
+      if ((Number(item.minutes_open) || 0) >= LATE_TABLE_MINUTES) {
+        button.classList.add("late");
+        const late = document.createElement("span");
+        late.className = "late-flag";
+        late.textContent = "+1 h 30";
+        late.title = "Lleva más de una hora y media sin cerrarse";
+        button.append(late);
+      }
       const badge = document.createElement("span");
       badge.className = "arrival";
       badge.textContent = String(number);

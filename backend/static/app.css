@@ -561,3 +561,26 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   font-variant-numeric: tabular-nums;
 }
 .tables-zone .open-bills button.active .arrival { background: var(--accent); color: var(--on-accent); }
+
+/* Tables open for more than 90 minutes */
+.tables-zone .open-bills button.late {
+  border: 2px solid var(--accent);
+  padding-top: 1.55rem;
+}
+.tables-zone .open-bills button.late .late-flag {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  padding: 0.12rem 0.5rem;
+  border-radius: 0.6rem 0.6rem 0 0;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  text-align: center;
+  white-space: nowrap;
+}
+.tables-zone .open-bills button.late .arrival { top: calc(50% + 0.7rem); }
