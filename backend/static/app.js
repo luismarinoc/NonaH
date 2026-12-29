@@ -1098,7 +1098,14 @@ function setupScreen() {
     const refresh = el("button", "back", "Actualizar");
     refresh.type = "button";
     refresh.onclick = dayScreen;
-    box.append(split, kpis, refresh);
+    const attend = el("button", "primary", "Atender mesas");
+    attend.type = "button";
+    const branchName = state.branchName;
+    const branchId = state.branchId;
+    attend.onclick = () => floor({ branchId, branchName, onBack: () => dayScreen() });
+    const actions = el("div", "now-actions");
+    actions.append(attend, refresh);
+    box.append(split, kpis, actions);
     const groups = [
       ["open", "Mesas abiertas", "Todavía no se cierran"],
       ["closed", "Cerradas hoy", "Ya registradas como venta"],
@@ -1203,6 +1210,14 @@ function setupScreen() {
         };
         const tools = el("div", "now-tools");
         tools.append(toggle, historyButton);
+        if (status === "open") {
+          const serve = el("button", "now-serve", "Atender mesa");
+          serve.type = "button";
+          const branchName = state.branchName;
+          const branchId = state.branchId;
+          serve.onclick = () => floor({ branchId, branchName, billId: bill.id, onBack: () => dayScreen() });
+          tools.prepend(serve);
+        }
         tile.append(tools, detail, historyBox);
         if (status === "closed") {
           const reopen = el("button", "back", "Reabrir mesa");
@@ -1309,8 +1324,12 @@ async function branchScreen() {
   }
 }
 
-async function floor() {
-  const catalog = await api("GET", "/api/v1/catalog");
+// The waiter screen. With options.branchId it runs for the admin: every open
+// table of that branch (with its waiter), that branch's menu, and no Día panel.
+async function floor(options = {}) {
+  const adminMode = Boolean(options.branchId);
+  const branchQuery = adminMode ? "?branch_id=" + encodeURIComponent(options.branchId) : "";
+  const catalog = await api("GET", "/api/v1/catalog" + branchQuery);
   let bill = { status: "none", lines: [], total: 0 };
   screen("Cuenta", `
     <div class="sell">
@@ -1363,7 +1382,12 @@ async function floor() {
           <button class="primary" type="button" id="close-ok">OK, cerrar</button>
         </div>
       </div>
-    </div>`, {
+    </div>`, adminMode ? {
+    panelClass: "selling",
+    back: options.onBack,
+    backLabel: "Volver",
+    eyebrow: "Administrador · " + (options.branchName || ""),
+  } : {
     panelClass: "selling",
     back: async () => {
       await api("POST", "/api/v1/auth/logout", {});
@@ -1371,6 +1395,7 @@ async function floor() {
     },
     backLabel: "Salir",
   });
+  if (adminMode) document.querySelector("#day").hidden = true;
   const groups = new Map();
   for (const item of catalog) {
     const name = item.category || "Otros";
@@ -1734,7 +1759,11 @@ async function floor() {
       flash("");
     }
   }
-  setInterval(async () => {
+  const refreshTimer = setInterval(async () => {
+    if (!document.querySelector("#table-now")) {
+      clearInterval(refreshTimer);
+      return;
+    }
     if (!bill.id || bill.status !== "open" || editingQuantity) return;
     try {
       bill = await api("GET", "/api/v1/bills/" + bill.id);
@@ -1753,7 +1782,7 @@ async function floor() {
     return Math.floor(value / 60) + " h" + (rest ? " " + rest + " min" : "");
   }
   async function renderOpen() {
-    openTables = await api("GET", "/api/v1/bills/open");
+    openTables = await api("GET", "/api/v1/bills/open" + branchQuery);
     const list = document.querySelector("#open-bills");
     list.replaceChildren();
     const add = document.createElement("button");
@@ -1791,6 +1820,12 @@ async function floor() {
       badge.setAttribute("aria-label", isCounter ? "Mostrador" : "Llegó en el lugar " + number);
       button.prepend(badge);
       button.append(chipName, chipTotal, chipWait);
+      if (adminMode && item.waiter) {
+        const owner = document.createElement("small");
+        owner.className = "chip-owner";
+        owner.textContent = "de " + item.waiter;
+        button.append(owner);
+      }
       if (item.service === "takeaway") {
         const togo = document.createElement("em");
         togo.className = "togo";
@@ -1832,7 +1867,9 @@ async function floor() {
         showTableForm(false);
         flash(name + " ya estaba abierta. Seguimos en esa mesa.");
       } else {
-        const created = await api("POST", "/api/v1/bills", { table_label: name, service: newService });
+        const created = await api("POST", "/api/v1/bills", adminMode
+          ? { table_label: name, service: newService, branch_id: options.branchId }
+          : { table_label: name, service: newService });
         bill = await api("GET", "/api/v1/bills/" + created.id);
         showTableForm(false);
       }
@@ -1844,6 +1881,15 @@ async function floor() {
   };
   renderBill();
   await renderOpen();
+  if (options.billId) {
+    try {
+      bill = await api("GET", "/api/v1/bills/" + options.billId);
+      renderBill();
+      await renderOpen();
+    } catch (error) {
+      showError(error);
+    }
+  }
   const closeModal = document.querySelector("#close-modal");
   function hideClose() {
     closeModal.classList.remove("open");

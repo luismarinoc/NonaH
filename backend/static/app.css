@@ -785,3 +785,10 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 .trio-all strong, .trio-all small, .trio-all .kpi-label { color: #ffffff; }
 
 #branches + h2 { margin-top: 1.4rem; }
+
+.now-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.6rem; }
+.now-actions button { min-height: 3.2rem; }
+.now-tools .now-serve { flex-basis: 100%; min-height: 2.6rem; background: var(--brand-indigo); color: #ffffff; border: 0; font-weight: 700; }
+.tables-zone .open-bills button .chip-owner { font-size: 0.72rem; color: var(--accent-text); font-weight: 700; }
+.tables-zone .open-bills button.active .chip-owner { color: #ffb08f; }
+.quiet button[hidden] { display: none; }
