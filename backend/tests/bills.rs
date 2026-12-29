@@ -1851,6 +1851,8 @@ async fn the_admin_lists_company_users_with_their_branches_and_reassigns_them() 
 
     let (revoked, body) = call(&app, "POST", &format!("/api/v1/assignments/{assignment}/revoke"), Some(&admin), Some(json!({}))).await;
     assert!(revoked.is_success(), "{body}");
+    let (blocked, _) = call(&app, "POST", "/api/v1/bills", Some(&ana), Some(json!({"table_label": "Mesa 9"}))).await;
+    assert_eq!(blocked, StatusCode::UNAUTHORIZED, "a removed waiter keeps selling");
     let (_, list) = call(&app, "GET", &users, Some(&admin), None).await;
     let rows = list[0]["assignments"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{list}");
@@ -1880,4 +1882,11 @@ async fn the_admin_lists_company_users_with_their_branches_and_reassigns_them() 
     )
     .await;
     assert_eq!(duplicate, StatusCode::CONFLICT, "{error}");
+    assert_eq!(code(&error), Some("CONFLICT"));
+    let (_, after) = call(&app, "GET", &users, Some(&admin), None).await;
+    let still = after[0]["assignments"].as_array().unwrap().iter().find(|row| row["branch_id"] == north.as_str()).unwrap().clone();
+    assert_eq!(still["id"], back["id"]);
+    assert_eq!(still["role"], "supervisor");
+    let (old_session, _) = call(&app, "POST", "/api/v1/bills", Some(&ana), Some(json!({"table_label": "Mesa 9"}))).await;
+    assert_eq!(old_session, StatusCode::UNAUTHORIZED, "reassignment revived an old session");
 }
