@@ -2555,9 +2555,13 @@ async fn open_bill(
     };
     let id = Uuid::new_v4();
     let label = body.table_label.as_deref().map(str::trim).filter(|value| !value.is_empty());
+    // The branch is read again under lock: one being deleted right now must not
+    // keep an open table nobody can reach.
     let inserted = sqlx::query(
         "INSERT INTO bills (id, company_id, branch_id, created_by, table_label, status, service)
-         VALUES ($1, $2, $3, $4, $5, 'open', $6)",
+         SELECT $1, $2, br.id, $4, $5, 'open', $6
+         FROM branches br WHERE br.id = $3 AND br.status = 'active'
+         FOR SHARE",
     )
     .bind(id)
     .bind(company_id)
@@ -2567,8 +2571,10 @@ async fn open_bill(
     .bind(service)
     .execute(&state.pool)
     .await;
-    if inserted.is_err() {
-        return internal();
+    match inserted {
+        Ok(done) if done.rows_affected() == 1 => {}
+        Ok(_) => return if actor.is_platform_admin { not_found() } else { revoked() },
+        Err(_) => return internal(),
     }
     let detail = if service == "takeaway" { "Para llevar".to_string() } else { String::new() };
     bill_event(&state, actor.user_id, company_id, branch_id, "bill.open", id, detail).await;
@@ -3368,6 +3374,18 @@ async fn reopen_bill(
             "REOPEN_WINDOW_EXPIRED",
             "Ask an administrator to reopen this bill",
         );
+    }
+    // The lock keeps the branch from being deleted until this table is open.
+    let branch_active = sqlx::query_scalar::<_, bool>("SELECT status = 'active' FROM branches WHERE id = $1 FOR SHARE")
+        .bind(branch_id)
+        .fetch_one(&mut *tx)
+        .await;
+    match branch_active {
+        Ok(true) => {}
+        Ok(false) => {
+            return error_response(StatusCode::CONFLICT, "BRANCH_DELETED", "The branch of this bill was deleted")
+        }
+        Err(_) => return internal(),
     }
     let recorded = sqlx::query(
         "INSERT INTO bill_reopenings (id, bill_id, reopened_by, previous_operation_number, previous_closed_at)

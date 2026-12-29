@@ -64,6 +64,7 @@ async function api(method, path, body) {
       "That number is not stored": "Ese número no se guarda. Escribí solo el número de operación de la máquina.",
       "This bill already has an operation number": "Esta mesa ya tiene número de operación.",
       "Close or cancel its open tables first": "Esa sucursal tiene mesas abiertas. Cerralas o cancelalas antes de eliminarla.",
+      "The branch of this bill was deleted": "La sucursal de esta cuenta fue eliminada, así que no se puede reabrir.",
       "Password is too short": "La clave es muy corta: usá al menos 12 caracteres.",
       "Write the operation number": "Escribí el número de operación.",
       "That operation number is already used by another table": "Ese número de operación ya está usado en otra mesa. Revisalo en el comprobante.",

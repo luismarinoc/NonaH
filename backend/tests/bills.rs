@@ -2885,3 +2885,81 @@ async fn a_branch_is_deleted_only_without_open_tables_and_its_name_is_free_again
     let again = branch(&app, &admin, &company, "S01").await;
     assert_ne!(again, home);
 }
+
+#[tokio::test]
+async fn a_deleted_branch_cannot_reopen_a_closed_bill() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let home = branch(&app, &admin, &company, "S01").await;
+    let item = product(&app, &admin, &company, &home, "Item", 100).await;
+    let waiter = waiter(&app, &admin, &company, &home, "ana").await;
+    let bill = open_with_line(&app, &waiter, &item, "Mesa 1").await;
+    send_existing_draft(&app, &waiter, &bill).await;
+    let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{bill}/close"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, "POST", &format!("/api/v1/branches/{home}/disable"), Some(&admin), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = call(&app, "POST", &format!("/api/v1/bills/{bill}/reopen"), Some(&admin), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(code(&body), Some("BRANCH_DELETED"));
+    assert_eq!(open_bills_in(&home).await, 0);
+}
+
+#[tokio::test]
+async fn a_table_caught_by_the_branch_deletion_is_not_opened() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let home = branch(&app, &admin, &company, "S01").await;
+
+    // A deletion about to commit: the new table still sees the branch active,
+    // then has to wait for it.
+    let pool = test_pool().await;
+    let mut deletion = pool.begin().await.unwrap();
+    sqlx::query("UPDATE branches SET status = 'disabled', code = id::text WHERE id = $1::uuid")
+        .bind(&home)
+        .execute(&mut *deletion)
+        .await
+        .unwrap();
+    let opening = {
+        let (app, home) = (app.clone(), home.clone());
+        tokio::spawn(async move {
+            call(&app, "POST", "/api/v1/bills", Some(&admin), Some(json!({"table_label": "Mesa 1", "branch_id": home}))).await
+        })
+    };
+    let mut waited = false;
+    for _ in 0..400 {
+        waited = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO bills%')",
+        )
+        .fetch_one(&mut *deletion)
+        .await
+        .unwrap();
+        if waited || opening.is_finished() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(waited, "the table must meet the deletion halfway");
+    deletion.commit().await.unwrap();
+    let (status, body) = opening.await.unwrap();
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(open_bills_in(&home).await, 0);
+}
+
+async fn test_pool() -> sqlx::PgPool {
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    PgPoolOptions::new().max_connections(1).connect(&url).await.expect("connect")
+}
+
+async fn open_bills_in(branch: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM bills WHERE branch_id = $1::uuid AND status = 'open'")
+        .bind(branch)
+        .fetch_one(&test_pool().await)
+        .await
+        .unwrap()
+}
