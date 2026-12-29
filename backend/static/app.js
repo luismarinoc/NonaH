@@ -1564,21 +1564,27 @@ async function floor() {
     return element;
   };
   async function showDay() {
-    const [report, closed] = await Promise.all([
-      api("GET", "/api/v1/reports/day"),
-      api("GET", "/api/v1/bills/today"),
-    ]);
+    const closed = await api("GET", "/api/v1/bills/today");
     dayOpen = true;
     document.querySelector("#day").textContent = "Ocultar día";
     const day = document.querySelector("#day-total");
     day.replaceChildren();
     const openTotal = openTables.reduce((sum, item) => sum + (item.total || 0), 0);
+    // The waiter's own day: closed tables split by how they were served.
+    const tables = (count) => count + (count === 1 ? " mesa" : " mesas");
+    const sum = (list) => list.reduce((total, item) => total + (item.total || 0), 0);
+    const here = closed.filter((item) => item.service !== "takeaway");
+    const toGo = closed.filter((item) => item.service === "takeaway");
     const stats = node("div", "day-stats");
-    const closedStat = node("div", "day-stat");
-    closedStat.append(node("span", "kpi-label", "Vendido hoy en el local"), node("strong", "", money(report.total)), node("small", "", report.bill_count + (report.bill_count === 1 ? " mesa" : " mesas")));
-    const openStat = node("div", "day-stat");
-    openStat.append(node("span", "kpi-label", "Tus mesas abiertas"), node("strong", "", money(openTotal)), node("small", "", openTables.length + (openTables.length === 1 ? " mesa" : " mesas")));
-    stats.append(closedStat, openStat);
+    const stat = (label, amount, count, tone) => {
+      const box = node("div", "day-stat " + (tone || ""));
+      box.append(node("span", "kpi-label", label), node("strong", "", money(amount)), node("small", "", tables(count)));
+      stats.append(box);
+    };
+    stat("Mesas cerradas", sum(closed), closed.length, "all");
+    stat("Comer en el local", sum(here), here.length);
+    stat("Para llevar", sum(toGo), toGo.length, "togo-stat");
+    stat("Abiertas ahora", openTotal, openTables.length);
     day.append(stats);
 
     day.append(node("h3", "day-title", "Tus mesas cerradas"));
@@ -1676,14 +1682,6 @@ async function floor() {
       day.append(row);
     }
 
-    day.append(node("h3", "day-title", "Productos vendidos en el local"));
-    const sold = [...(report.lines || [])].sort((left, right) => right.quantity - left.quantity || left.name.localeCompare(right.name));
-    if (sold.length === 0) day.append(node("p", "empty", "Todavía no hay ventas cerradas."));
-    for (const line of sold) {
-      const row = node("p", "row");
-      row.append(node("span", "", line.quantity + " × " + line.name), node("span", "price", money(line.amount)));
-      day.append(row);
-    }
   }
   document.querySelector("#day").onclick = async () => {
     if (dayOpen) {

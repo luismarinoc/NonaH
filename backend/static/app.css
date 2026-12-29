@@ -717,3 +717,7 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   color: var(--stone-200);
 }
 .service-tag.togo-tag { border-color: var(--accent); color: var(--accent-text); }
+
+.day-stat.all { grid-column: 1 / -1; }
+.day-stat.all strong { font-size: 1.6rem; }
+.day-stat.togo-stat { border: 1px solid var(--accent); }
