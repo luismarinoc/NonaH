@@ -1,5 +1,18 @@
 const app = document.querySelector("#app");
 
+// How long a closed table lasted, e.g. "1 h 15 min" or "12 min".
+function lasted(minutes) {
+  if (minutes === null || minutes === undefined) return "";
+  const value = Math.max(0, Number(minutes) || 0);
+  if (value < 60) return value + " min";
+  const rest = value % 60;
+  return Math.floor(value / 60) + " h" + (rest ? " " + rest + " min" : "");
+}
+
+function serviceLabel(service) {
+  return service === "takeaway" ? "Para llevar" : "Comer en el local";
+}
+
 // One Spanish name per table action, shared by the day log and the history.
 const ACTION_LABELS = {
   "bill.open": "Abrió mesa",
@@ -766,10 +779,14 @@ function setupScreen() {
         top.append(el("strong", "now-table", bill.table_label || "Sin mesa"), el("span", "now-total", money(bill.total)));
         const meta = el("div", "now-meta");
         meta.append(el("span", "", bill.waiter));
-        if (bill.service === "takeaway") meta.append(el("span", "togo", "Para llevar"));
+        if (bill.service === "takeaway" && status !== "closed") meta.append(el("span", "togo", "Para llevar"));
         meta.append(el("span", "", bill.items + (bill.items === 1 ? " producto" : " productos")));
         if (status === "open") meta.append(el("span", "", "desde " + (bill.opened_at || "")));
-        if (status === "closed") meta.append(el("span", "", "cerró " + (bill.closed_at || "")));
+        if (status === "closed") {
+          meta.append(el("span", "", "cerró " + (bill.closed_at || "")));
+          meta.append(el("span", "", "duró " + lasted(bill.duration_minutes)));
+          meta.append(el("span", bill.service === "takeaway" ? "service-tag togo-tag" : "service-tag", serviceLabel(bill.service)));
+        }
         if (status === "cancelled") meta.append(el("span", "", "abierta " + (bill.opened_at || "")));
         tile.append(top, meta);
         if (status === "closed") {
@@ -1570,7 +1587,8 @@ async function floor() {
       const row = node("article", "day-bill");
       const top = node("div", "day-bill-top");
       top.append(node("strong", "", item.table_label || "Mesa"), node("span", "price", money(item.total)));
-      const meta = node("small", "", "cerró " + (item.closed_at || "") + " · " + item.items + (item.items === 1 ? " producto" : " productos"));
+      const meta = node("small", "", "cerró " + (item.closed_at || "") + " · duró " + lasted(item.duration_minutes) + " · " + item.items + (item.items === 1 ? " producto" : " productos"));
+      const kind = node("span", item.service === "takeaway" ? "service-tag togo-tag" : "service-tag", serviceLabel(item.service));
       const detail = node("div", "now-detail");
       const toggle = node("button", "now-toggle", "Ver lo pedido");
       toggle.type = "button";
@@ -1598,7 +1616,7 @@ async function floor() {
           detail.replaceChildren(node("p", "modal-error", error.message));
         }
       };
-      row.append(top, meta, toggle, detail);
+      row.append(top, meta, kind, toggle, detail);
       const actions = node("div", "day-actions");
       if (item.operation_number) {
         actions.append(node("span", "now-op", "Op. " + item.operation_number));

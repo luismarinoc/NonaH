@@ -1665,3 +1665,55 @@ async fn an_empty_product_name_keeps_its_original_error_and_a_long_one_has_its_o
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(error["error"]["message"], "Name must be 80 characters or fewer");
 }
+
+async fn age_opening(bill: &str, minutes: i32) {
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    let pool = PgPoolOptions::new().max_connections(1).connect(&url).await.expect("connect");
+    sqlx::query("UPDATE bills SET created_at = now() - make_interval(mins => $2) WHERE id = $1::uuid")
+        .bind(bill)
+        .bind(minutes)
+        .execute(&pool)
+        .await
+        .expect("age opening");
+}
+
+#[tokio::test]
+async fn a_closed_table_shows_how_long_it_lasted_and_whether_it_was_to_go() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let here = open_with_line(&app, &waiter, &burger, "Mesa 1").await;
+    let (_, to_go) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Juan", "service": "takeaway"}))).await;
+    let to_go = to_go["id"].as_str().unwrap().to_string();
+    let _ = call(&app, "POST", &format!("/api/v1/bills/{to_go}/lines"), Some(&waiter), Some(json!({"product_id": burger, "quantity": 1}))).await;
+    age_opening(&here, 75).await;
+    age_opening(&to_go, 12).await;
+    for id in [&here, &to_go] {
+        let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
+        assert_eq!(closed, StatusCode::OK);
+    }
+
+    let (_, today) = call(&app, "GET", "/api/v1/bills/today", Some(&waiter), None).await;
+    let find = |list: &Value, id: &str| list.as_array().unwrap().iter().find(|bill| bill["id"] == id).unwrap().clone();
+    let a = find(&today, &here);
+    assert_eq!(a["duration_minutes"], json!(75));
+    assert_eq!(a["service"], "dine_in");
+    let b = find(&today, &to_go);
+    assert_eq!(b["duration_minutes"], json!(12));
+    assert_eq!(b["service"], "takeaway");
+
+    let (_, day) = call(&app, "GET", &format!("/api/v1/branches/{branch}/day"), Some(&admin), None).await;
+    let a = find(&day["bills"], &here);
+    assert_eq!(a["duration_minutes"], json!(75));
+    assert_eq!(a["service"], "dine_in");
+    let b = find(&day["bills"], &to_go);
+    assert_eq!(b["duration_minutes"], json!(12));
+    assert_eq!(b["service"], "takeaway");
+    let open = open_with_line(&app, &waiter, &burger, "Mesa 3").await;
+    let (_, day) = call(&app, "GET", &format!("/api/v1/branches/{branch}/day"), Some(&admin), None).await;
+    assert_eq!(find(&day["bills"], &open)["duration_minutes"], Value::Null);
+}

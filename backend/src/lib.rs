@@ -423,6 +423,7 @@ async fn branch_day(
     };
     let bills = sqlx::query_as::<_, DayBill>(
         "SELECT b.id, b.table_label, b.status, b.service, b.operation_number, u.username AS waiter,
+                CASE WHEN b.status = 'closed' THEN floor(extract(epoch FROM b.closed_at - b.created_at) / 60)::int END AS duration_minutes,
                 to_char(b.created_at AT TIME ZONE br.timezone, 'HH24:MI') AS opened_at,
                 to_char(b.closed_at AT TIME ZONE br.timezone, 'HH24:MI') AS closed_at,
                 COALESCE(sum(bl.quantity), 0)::int AS items,
@@ -493,6 +494,7 @@ async fn branch_day(
             "table_label": bill.table_label,
             "status": bill.status,
             "service": bill.service,
+            "duration_minutes": bill.duration_minutes,
             "operation_number": bill.operation_number,
             "waiter": bill.waiter,
             "opened_at": bill.opened_at,
@@ -511,6 +513,7 @@ struct DayBill {
     table_label: Option<String>,
     status: String,
     service: String,
+    duration_minutes: Option<i32>,
     operation_number: Option<String>,
     waiter: String,
     opened_at: Option<String>,
@@ -3020,7 +3023,8 @@ async fn todays_bills(State(state): State<AppState>, headers: HeaderMap) -> Resp
         return revoked();
     };
     let rows = sqlx::query_as::<_, ClosedBill>(
-        "SELECT b.id, b.table_label, b.operation_number,
+        "SELECT b.id, b.table_label, b.operation_number, b.service,
+                floor(extract(epoch FROM b.closed_at - b.created_at) / 60)::int AS duration_minutes,
                 COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total,
                 COALESCE(sum(bl.quantity), 0)::int AS items,
                 to_char(b.closed_at AT TIME ZONE br.timezone, 'HH24:MI') AS closed_at,
@@ -3048,6 +3052,8 @@ async fn todays_bills(State(state): State<AppState>, headers: HeaderMap) -> Resp
         "total": row.total,
         "items": row.items,
         "operation_number": row.operation_number,
+        "service": row.service,
+        "duration_minutes": row.duration_minutes,
         "closed_at": row.closed_at,
         "can_reopen": row.can_reopen
     })).collect::<Vec<_>>()))
@@ -3059,6 +3065,8 @@ struct ClosedBill {
     id: Uuid,
     table_label: Option<String>,
     operation_number: Option<String>,
+    service: String,
+    duration_minutes: Option<i32>,
     total: i64,
     items: i32,
     closed_at: Option<String>,
