@@ -495,6 +495,36 @@ function setupScreen() {
           const before = entry.operation_number ? "tenía Op. " + entry.operation_number : "sin nº de operación";
           tile.append(el("span", "now-history", "Reabierta " + (entry.reopened_at || "") + " por " + entry.reopened_by + " · " + before));
         }
+        const detail = el("div", "now-detail");
+        const toggle = el("button", "now-toggle", "Ver lo pedido");
+        toggle.type = "button";
+        toggle.setAttribute("aria-expanded", "false");
+        toggle.onclick = async () => {
+          if (detail.childElementCount) {
+            detail.replaceChildren();
+            toggle.textContent = "Ver lo pedido";
+            toggle.setAttribute("aria-expanded", "false");
+            return;
+          }
+          try {
+            const full = await api("GET", "/api/v1/bills/" + bill.id);
+            detail.replaceChildren();
+            if ((full.lines || []).length === 0) detail.append(el("p", "empty", "Todavía no pidió nada."));
+            for (const line of full.lines || []) {
+              const row = el("div", "now-line");
+              const what = el("span", "", line.quantity + " × " + line.name);
+              if (line.note) what.append(el("small", "now-note", line.note));
+              if (line.ready) what.append(el("small", "now-ready", "listo en cocina"));
+              row.append(what, el("span", "price", money(line.quantity * line.unit_amount)));
+              detail.append(row);
+            }
+            toggle.textContent = "Ocultar";
+            toggle.setAttribute("aria-expanded", "true");
+          } catch (error) {
+            detail.replaceChildren(el("p", "error", error.message));
+          }
+        };
+        tile.append(toggle, detail);
         if (status === "closed") {
           const reopen = el("button", "back", "Reabrir mesa");
           reopen.type = "button";
@@ -806,9 +836,6 @@ async function floor() {
     for (const line of bill.lines || []) {
       const row = document.createElement("article");
       row.className = "line";
-      const qty = document.createElement("span");
-      qty.className = "qty";
-      qty.textContent = String(line.quantity);
       const body = document.createElement("div");
       const title = document.createElement("strong");
       title.textContent = line.name + (line.ready ? " · listo" : "");
@@ -826,16 +853,64 @@ async function floor() {
       const value = document.createElement("span");
       value.className = "price";
       value.textContent = money(line.quantity * line.unit_amount);
+      const stepper = document.createElement("div");
+      stepper.className = "stepper";
       const less = document.createElement("button");
       less.type = "button";
       less.className = "less";
       less.textContent = "−";
-      less.onclick = async () => {
-        bill = await api("POST", "/api/v1/bills/" + bill.id + "/lines/remove", { product_id: line.product_id, note: line.note });
-        renderBill();
-        await renderOpen();
+      less.setAttribute("aria-label", "Uno menos");
+      less.onclick = () => setQuantity(line, line.quantity - 1);
+      const qty = document.createElement("button");
+      qty.type = "button";
+      qty.className = "qty";
+      qty.textContent = String(line.quantity);
+      qty.setAttribute("aria-label", "Escribir cantidad");
+      qty.onclick = () => {
+        editingQuantity = true;
+        const input = document.createElement("input");
+        input.type = "number";
+        input.inputMode = "numeric";
+        input.min = "0";
+        input.max = "99";
+        input.className = "qty-input";
+        input.value = String(line.quantity);
+        let done = false;
+        const commit = () => {
+          if (done) return;
+          done = true;
+          editingQuantity = false;
+          const wanted = Number.parseInt(input.value, 10);
+          if (Number.isNaN(wanted) || wanted === line.quantity) {
+            renderBill();
+            return;
+          }
+          setQuantity(line, wanted);
+        };
+        input.onkeydown = (event) => {
+          if (event.key === "Enter") commit();
+          if (event.key === "Escape") {
+            done = true;
+            editingQuantity = false;
+            renderBill();
+          }
+        };
+        input.onblur = commit;
+        qty.replaceWith(input);
+        input.focus();
+        input.select();
       };
-      row.append(qty, body, value, less);
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "less";
+      more.textContent = "+";
+      more.setAttribute("aria-label", "Uno más");
+      more.onclick = () => setQuantity(line, line.quantity + 1);
+      stepper.append(less, qty, more);
+      const head = document.createElement("div");
+      head.className = "line-head";
+      head.append(body, value);
+      row.append(head, stepper);
       lines.append(row);
     }
     document.querySelector("#total").textContent = money(bill.total || 0);
@@ -856,6 +931,19 @@ async function floor() {
       hint.className = "empty";
       hint.textContent = "Elegí una mesa arriba o abrí una nueva.";
       lines.append(hint);
+    }
+  }
+  // The 5-second refresh must not wipe a quantity the waiter is typing.
+  let editingQuantity = false;
+  async function setQuantity(line, quantity) {
+    if (!hasTable()) return;
+    try {
+      bill = await api("POST", "/api/v1/bills/" + bill.id + "/lines/" + line.id + "/quantity", { quantity: Math.max(0, Math.min(99, quantity)) });
+      renderBill();
+      await renderOpen();
+    } catch (error) {
+      showError(error);
+      renderBill();
     }
   }
   function hasTable() {
@@ -890,7 +978,7 @@ async function floor() {
     }
   }
   setInterval(async () => {
-    if (!bill.id || bill.status !== "open") return;
+    if (!bill.id || bill.status !== "open" || editingQuantity) return;
     try {
       bill = await api("GET", "/api/v1/bills/" + bill.id);
       renderBill();

@@ -1095,3 +1095,116 @@ async fn the_admin_sees_every_waiter_action_on_tables_and_a_waiter_cannot() {
     assert_eq!(all[0]["action"], "bill.open");
     assert_eq!(all[0]["table_label"], "Mesa 3");
 }
+
+#[tokio::test]
+async fn a_waiter_sets_a_line_quantity_directly() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let other = waiter(&app, &admin, &company, &branch, "otro").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let (_, bill) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 1"}))).await;
+    let id = bill["id"].as_str().unwrap().to_string();
+    let (_, bill) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines"),
+        Some(&waiter),
+        Some(json!({"product_id": burger, "quantity": 1, "note": "Sin tomate"})),
+    )
+    .await;
+    let line = bill["lines"][0]["id"].as_str().expect("line id").to_string();
+    let set = format!("/api/v1/bills/{id}/lines/{line}/quantity");
+
+    let (status, body) = call(&app, "POST", &set, Some(&waiter), Some(json!({"quantity": 5}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["lines"][0]["quantity"], json!(5));
+    assert_eq!(body["lines"][0]["note"], "Sin tomate");
+    assert_eq!(body["total"], json!(17500));
+
+    for bad in [json!({"quantity": -1}), json!({"quantity": 100})] {
+        let (status, error) = call(&app, "POST", &set, Some(&waiter), Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        assert_eq!(code(&error), Some("INVALID_QUANTITY"));
+    }
+    let (hidden, _) = call(&app, "POST", &set, Some(&other), Some(json!({"quantity": 2}))).await;
+    assert_eq!(hidden, StatusCode::NOT_FOUND);
+    let (_, still) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&waiter), None).await;
+    assert_eq!(still["total"], json!(17500));
+
+    let (status, body) = call(&app, "POST", &set, Some(&waiter), Some(json!({"quantity": 0}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["lines"], json!([]));
+    assert_eq!(body["total"], json!(0));
+
+    let (_, bill) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines"),
+        Some(&waiter),
+        Some(json!({"product_id": burger, "quantity": 1})),
+    )
+    .await;
+    let line = bill["lines"][0]["id"].as_str().unwrap().to_string();
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(closed, StatusCode::OK);
+    let (status, error) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines/{line}/quantity"),
+        Some(&waiter),
+        Some(json!({"quantity": 3})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(code(&error), Some("BILL_CLOSED"));
+
+    let (_, events) = call(&app, "GET", &format!("/api/v1/branches/{branch}/events?waiter=garzon"), Some(&admin), None).await;
+    let details: Vec<&str> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["action"] == "bill.line_quantity")
+        .map(|event| event["detail"].as_str().unwrap())
+        .collect();
+    assert_eq!(details, vec!["Hamburguesa (Sin tomate): 5 → 0", "Hamburguesa (Sin tomate): 1 → 5"]);
+}
+
+#[tokio::test]
+async fn the_admin_reads_the_detail_of_a_waiter_table() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let other = waiter(&app, &admin, &company, &branch, "otro").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let (_, bill) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 1"}))).await;
+    let id = bill["id"].as_str().unwrap().to_string();
+    let _ = call(
+        &app,
+        "POST",
+        &format!("/api/v1/bills/{id}/lines"),
+        Some(&waiter),
+        Some(json!({"product_id": burger, "quantity": 3, "note": "Sin tomate"})),
+    )
+    .await;
+
+    let (status, detail) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["table_label"], "Mesa 1");
+    assert_eq!(detail["total"], json!(10500));
+    assert_eq!(detail["lines"][0]["name"], "Hamburguesa");
+    assert_eq!(detail["lines"][0]["quantity"], json!(3));
+    assert_eq!(detail["lines"][0]["note"], "Sin tomate");
+
+    let (hidden, _) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&other), None).await;
+    assert_eq!(hidden, StatusCode::NOT_FOUND);
+    let missing = "00000000-0000-0000-0000-000000000000";
+    let (status, _) = call(&app, "GET", &format!("/api/v1/bills/{missing}"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

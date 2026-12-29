@@ -110,6 +110,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/bills/{id}", get(get_bill))
         .route("/api/v1/bills/{id}/lines", post(add_line))
         .route("/api/v1/bills/{id}/lines/remove", post(remove_line))
+        .route("/api/v1/bills/{id}/lines/{line_id}/quantity", post(set_line_quantity))
         .route("/api/v1/bills/{id}/close", post(close_bill))
         .route("/api/v1/bills/{id}/cancel", post(cancel_bill))
         .route("/api/v1/bills/{id}/reopen", post(reopen_bill))
@@ -1543,6 +1544,85 @@ async fn remove_line(
     bill_summary(&state, bill_id, None).await
 }
 
+#[derive(Deserialize)]
+struct QuantityBody {
+    quantity: i32,
+}
+
+const MAX_LINE_QUANTITY: i32 = 99;
+
+/// Sets one line to an exact quantity so the waiter types 5 instead of tapping
+/// five times. Zero removes the line; a raise sends it back to the kitchen.
+async fn set_line_quantity(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((bill_id, line_id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<QuantityBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    if !(0..=MAX_LINE_QUANTITY).contains(&body.quantity) {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_QUANTITY", "Quantity must be between 0 and 99");
+    }
+    let status = sqlx::query_scalar::<_, String>(
+        "SELECT status FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4",
+    )
+    .bind(bill_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(actor.user_id)
+    .fetch_optional(&state.pool)
+    .await;
+    let Ok(Some(status)) = status else {
+        return not_found();
+    };
+    if status != "open" {
+        return error_response(StatusCode::CONFLICT, "BILL_CLOSED", "Bill is not open");
+    }
+    let line = sqlx::query_as::<_, (i32, String, String)>(
+        "SELECT quantity, name, note FROM bill_lines WHERE id = $1 AND bill_id = $2",
+    )
+    .bind(line_id)
+    .bind(bill_id)
+    .fetch_optional(&state.pool)
+    .await;
+    let Ok(Some((before, name, note))) = line else {
+        return not_found();
+    };
+    if before == body.quantity {
+        return bill_summary(&state, bill_id, None).await;
+    }
+    let changed = if body.quantity == 0 {
+        sqlx::query("DELETE FROM bill_lines WHERE id = $1 AND bill_id = $2")
+            .bind(line_id)
+            .bind(bill_id)
+            .execute(&state.pool)
+            .await
+    } else {
+        sqlx::query(
+            "UPDATE bill_lines
+             SET ready = CASE WHEN $3 > quantity THEN false ELSE ready END, quantity = $3
+             WHERE id = $1 AND bill_id = $2",
+        )
+        .bind(line_id)
+        .bind(bill_id)
+        .bind(body.quantity)
+        .execute(&state.pool)
+        .await
+    };
+    if changed.is_err() {
+        return internal();
+    }
+    let label = if note.is_empty() { name } else { format!("{name} ({note})") };
+    let detail = format!("{label}: {before} → {}", body.quantity);
+    bill_event(&state, actor.user_id, company_id, branch_id, "bill.line_quantity", bill_id, detail).await;
+    bill_summary(&state, bill_id, None).await
+}
+
 async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(actor) = actor(&state, &headers).await else {
         return revoked();
@@ -1974,6 +2054,18 @@ async fn get_bill(
     let Some(actor) = require_ready(&state, &headers).await else {
         return gate(&state, &headers).await;
     };
+    if actor.is_platform_admin {
+        // The admin reads any table's detail from the branch view.
+        let exists = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM bills WHERE id = $1)")
+            .bind(bill_id)
+            .fetch_one(&state.pool)
+            .await
+            .unwrap_or(false);
+        if !exists {
+            return not_found();
+        }
+        return bill_summary(&state, bill_id, None).await;
+    }
     let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
         return revoked();
     };
@@ -2067,7 +2159,7 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
     .await
     .unwrap_or(0);
     let lines = sqlx::query_as::<_, BillLineRow>(
-        "SELECT product_id, name, quantity, unit_amount, note, ready FROM bill_lines WHERE bill_id = $1 ORDER BY name, note",
+        "SELECT id, product_id, name, quantity, unit_amount, note, ready FROM bill_lines WHERE bill_id = $1 ORDER BY name, note, id",
     )
     .bind(bill_id)
     .fetch_all(&state.pool)
@@ -2080,6 +2172,7 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
         "total": total,
         "operation_number": operation_number.or(stored_number),
         "lines": lines.iter().map(|line| json!({
+            "id": line.id,
             "product_id": line.product_id,
             "name": line.name,
             "quantity": line.quantity,
@@ -2093,6 +2186,7 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
 
 #[derive(sqlx::FromRow)]
 struct BillLineRow {
+    id: Uuid,
     product_id: Uuid,
     name: String,
     quantity: i32,
