@@ -23,6 +23,22 @@ Required variables: `APP_ENV`, `APP_URL`, `DATABASE_URL`, `SESSION_SECRET` (at l
 
 The first admin comes from `BOOTSTRAP_ADMIN_USERNAME` and `BOOTSTRAP_ADMIN_PASSWORD`, only if that username does not exist. The password is temporary and must be changed before any other action. There is no Google login and no public signup.
 
+## Backups
+
+```sh
+./scripts/backup.sh
+```
+
+It dumps `nonah` and then proves the dump is readable: it restores it into a scratch database, compares the row count of every business table against the source, and drops the scratch database. A mismatch fails with a non-zero exit code, so a dump that does not come back is never reported as a backup.
+
+Dumps land in `~/.local/share/nonah/backups` with mode 600. Override the directory with `NONAH_BACKUP_DIR` and how many to keep with `NONAH_BACKUP_KEEP` (14 by default). The script never writes to `nonah`, to `nonah_test`, or to the Homebrew cluster on 5432, and prints no credentials.
+
+To restore for real, into a database you choose:
+
+```sh
+pg_restore --no-owner --no-privileges -h 127.0.0.1 -p 5433 -U nonah -d <target> <dump>
+```
+
 ## Tests
 
 ```sh
