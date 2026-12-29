@@ -579,7 +579,6 @@ fn kitchen_page_uses_safe_text_and_session_header() {
     assert!(css.contains(".comanda-lines button { background: var(--ok-text); border-color: var(--ok-text); color: #fff; }"));
     assert!(html.contains("/kitchen.js"));
     assert!(html.contains("/kitchen.css"));
-    assert!(script.contains("/api/v1/auth/change-password"));
     assert!(script.contains("/api/v1/me/branches"));
     assert!(script.contains("button.textContent = branch.name"));
     assert!(script.contains("/api/v1/auth/logout"));
@@ -591,24 +590,28 @@ fn kitchen_page_uses_safe_text_and_session_header() {
     assert!(!script.contains("innerHTML"));
 }
 
-/// The ten second refresh used to rebuild the login form while a cook was
-/// typing into it, wiping the fields mid word. A form owns the screen until it
-/// is submitted, and a refused login has to say so.
+/// The house has one door. The kitchen screen used to carry a second login and
+/// a second password form of its own; now it sends the cook to the front page,
+/// which already knows a cook belongs in the kitchen.
 #[test]
-fn the_refresh_never_rebuilds_a_form_the_cook_is_typing_into() {
+fn the_kitchen_has_no_login_of_its_own() {
     let script = include_str!("../static/kitchen.js");
+    let html = include_str!("../static/kitchen.html");
+    for gone in ["/api/v1/auth/login", "/api/v1/auth/change-password", "Contraseña", "placeholder = \"Usuario\""] {
+        assert!(!script.contains(gone), "the kitchen still asks for {gone}");
+    }
+    assert!(!html.contains("Contraseña"));
+    assert!(script.contains("function toFrontDoor()"));
+    assert!(script.contains("location.replace(\"/\")"));
+    // Leaving goes back to that same door, not to a kitchen login.
+    let logout = script.split("#logout\").onclick").nth(1).expect("logout exists");
+    assert!(logout.contains("toFrontDoor()"), "leaving returns to the front page");
+    // The refresh still never rebuilds the screen a cook is working on.
     assert!(script.contains("if (mode !== \"lines\") return;"), "refresh is guarded");
-    assert!(script.contains("if (mode === \"login\") return;"), "the login form is not rebuilt");
-    assert!(script.contains("if (mode === \"password\") return;"), "the password form is not rebuilt");
     let refresh = script.split("async function refresh()").nth(1).expect("refresh exists");
     let guard = refresh.find("if (mode !== \"lines\") return;").expect("guard");
     let fetch = refresh.find("fetch(\"/api/v1/kitchen/lines\"").expect("fetch");
     assert!(guard < fetch, "the guard runs before the screen is touched");
-    let login = script.split("function loginForm()").nth(1).expect("loginForm exists");
-    assert!(
-        login.contains("statusNode.textContent = error.message"),
-        "a refused login tells the cook why"
-    );
 }
 
 /// The cook reads the count from across the kitchen, so it must agree in

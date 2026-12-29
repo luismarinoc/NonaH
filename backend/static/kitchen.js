@@ -57,73 +57,11 @@ async function api(method, path, body) {
   return data;
 }
 
-function loginForm() {
-  if (mode === "login") return;
-  mode = "login";
-  clearBoard();
-  const form = document.createElement("form");
-  const user = document.createElement("input");
-  user.name = "username";
-  user.autocomplete = "username";
-  user.required = true;
-  user.placeholder = "Usuario";
-  const password = document.createElement("input");
-  password.name = "password";
-  password.type = "password";
-  password.required = true;
-  password.placeholder = "Contraseña";
-  const submit = document.createElement("button");
-  submit.type = "submit";
-  submit.textContent = "Entrar";
-  form.append(user, password, submit);
-  form.onsubmit = async (event) => {
-    event.preventDefault();
-    try {
-      await api("POST", "/api/v1/auth/login", { username: user.value, password: password.value });
-      await enterSession();
-    } catch (error) {
-      // Without this the cook types a wrong password and the screen says
-      // nothing at all.
-      statusNode.textContent = error.message;
-    }
-  };
-  linesNode.append(form);
-  document.querySelector("#watch").hidden = true;
-  statusNode.textContent = "Inicia sesión con el usuario de cocina.";
-}
-
-function passwordForm() {
-  if (mode === "password") return;
-  mode = "password";
-  clearBoard();
-  const form = document.createElement("form");
-  const current = document.createElement("input");
-  current.type = "password";
-  current.required = true;
-  current.placeholder = "Contraseña actual";
-  const next = document.createElement("input");
-  next.type = "password";
-  next.required = true;
-  next.minLength = 12;
-  next.placeholder = "Nueva contraseña";
-  const submit = document.createElement("button");
-  submit.type = "submit";
-  submit.textContent = "Guardar";
-  form.append(current, next, submit);
-  form.onsubmit = async (event) => {
-    event.preventDefault();
-    try {
-      await api("POST", "/api/v1/auth/change-password", {
-        current_password: current.value,
-        new_password: next.value,
-      });
-      await enterSession();
-    } catch (error) {
-      statusNode.textContent = error.message;
-    }
-  };
-  linesNode.append(form);
-  statusNode.textContent = "Cambia la contraseña temporal.";
+// One door for the whole house. Signing in, a temporary password and a revoked
+// session all belong to the front page, which already sends a cook here.
+function toFrontDoor() {
+  mode = "leaving";
+  location.replace("/");
 }
 
 async function enterSession() {
@@ -131,12 +69,12 @@ async function enterSession() {
   try {
     me = await api("GET", "/api/v1/me");
   } catch (error) {
-    if (error.status === 401) loginForm();
+    if (error.status === 401) toFrontDoor();
     else statusNode.textContent = error.message;
     return;
   }
   if (me.must_change_password) {
-    passwordForm();
+    toFrontDoor();
     return;
   }
   try {
@@ -230,13 +168,13 @@ async function refresh() {
       headers: { "X-Nonah-Request": "1" },
     });
     if (response.status === 401) {
-      loginForm();
+      toFrontDoor();
       return;
     }
     if (response.status === 403) {
       const body = await response.json().catch(() => ({}));
       if (body.error?.code === "PASSWORD_CHANGE_REQUIRED") {
-        passwordForm();
+        toFrontDoor();
         return;
       }
     }
@@ -247,7 +185,7 @@ async function refresh() {
       headers: { "X-Nonah-Request": "1" },
     });
     if (voidResponse.status === 401) {
-      loginForm();
+      toFrontDoor();
       return;
     }
     if (!voidResponse.ok) throw new Error("No se pueden consultar las anulaciones.");
@@ -398,7 +336,7 @@ document.querySelector("#logout").onclick = async () => {
   } catch (error) {
     statusNode.textContent = error.message;
   }
-  loginForm();
+  toFrontDoor();
 };
 enterSession();
 setInterval(refresh, 10000);

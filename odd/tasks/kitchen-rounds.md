@@ -133,3 +133,5 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
 - S24. «Necesito que este tiempo sea por sucursal y que sea parametrizable, es decir, que se pueda cambiar, pero que sea un dato de sucursal. Puede estar en donde están los nombres de las sucursales. Igual tiene el dato de hora y media.» Default 90 minutes, edited in "Más datos".
 - T25 [S23] parent — `LATE_MINUTES`, `waitLabel` and `.comanda.late` in the kitchen screen, matching `app.js`/`app.css`. RED first, 31 kitchen tests green, seen in the browser at 95, 500 and 40 minutes.
 - T26 [S24] parent — migration 021 `branches.late_minutes`, `GET /api/v1/branch-settings`, the field in "Más datos", both screens reading it.
+- S25. «Cuando le doy salir de cocina, no se va al "login" principal. No quiero tener dos "login", quiero tener uno solo.» The kitchen page lost its own login and password forms; it sends the cook to "/", which already routes a cook to the kitchen.
+- T27 [S25] parent — `toFrontDoor()` in `kitchen.js`. RED first, 32 kitchen tests green, seen in the browser entering and leaving.
