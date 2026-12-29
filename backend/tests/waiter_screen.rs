@@ -1023,3 +1023,14 @@ fn the_admin_opens_the_kitchen_from_the_branch_menu_and_only_watches() {
     assert!(kitchen.contains("if (!watching) card.append(dismiss);"));
     assert!(kitchen.contains("if (!watching) row.append(done);"));
 }
+
+#[test]
+fn a_product_picks_its_category_from_a_list_that_has_its_own_screen() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("<label>Categoría<select name=\"category\" required></select></label>"));
+    assert!(script.contains("[\"Categorías\", () => categoriesScreen()]"));
+    assert!(!script.contains("Familia"));
+    assert!(!script.contains("datalist"));
+    assert!(script.contains("remove.textContent = \"Eliminar\";"));
+    assert!(!script.contains("hide.textContent"));
+}

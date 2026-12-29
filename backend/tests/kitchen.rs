@@ -984,3 +984,109 @@ async fn admin_watches_the_kitchen_of_a_named_branch_without_working_it() {
     let (status, _, _) = call(&app, "GET", &format!("/api/v1/kitchen/voids?branch_id={branch}"), Some(&waiter), None).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn categories_are_kept_by_admins_and_renaming_drinks_keeps_them_out_of_the_kitchen() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    let base = format!("/api/v1/companies/{company}/categories");
+    let mut ids = Vec::new();
+    for name in ["Bebidas", "Postres"] {
+        let (status, body, _) = call(&app, "POST", &base, Some(&admin), Some(json!({"name": format!(" {name} ")}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["name"], name);
+        assert_eq!(body["products"], 0);
+        assert_eq!(body["needs_kitchen"], name != "Bebidas");
+        ids.push(body["id"].as_str().unwrap().to_string());
+    }
+    let (drinks, desserts) = (format!("/api/v1/categories/{}", ids[0]), format!("/api/v1/categories/{}", ids[1]));
+
+    for (name, expected) in [
+        ("bebidas", StatusCode::CONFLICT),
+        ("otros", StatusCode::CONFLICT),
+        ("  ", StatusCode::BAD_REQUEST),
+        ("a|b", StatusCode::BAD_REQUEST),
+    ] {
+        for uri in [&base, &desserts] {
+            let (status, body, _) = call(&app, "POST", uri, Some(&admin), Some(json!({"name": name}))).await;
+            assert_eq!(status, expected, "{uri} {name:?} {body}");
+        }
+    }
+    let long = "x".repeat(41);
+    let (status, _, _) = call(&app, "POST", &base, Some(&admin), Some(json!({"name": long}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, product, _) = call(&app, "POST", &format!("/api/v1/companies/{company}/products"), Some(&admin), Some(json!({"name": "Fanta", "category": "Bebidas"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{product}");
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/branches/{branch}/prices"), Some(&admin), Some(json!({"product_id": product["id"], "amount": 1500}))).await;
+    assert!(status.is_success());
+    let (status, body, _) = call(&app, "POST", &drinks, Some(&admin), Some(json!({"name": "Para tomar"}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Para tomar");
+    assert_eq!(body["products"], 1);
+    assert_eq!(body["needs_kitchen"], false);
+
+    // The product followed its category, and still never reaches the kitchen.
+    let (_, catalog, _) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    let fanta = catalog.as_array().unwrap().iter().find(|item| item["name"] == "Fanta").unwrap();
+    assert_eq!(fanta["category"], "Para tomar");
+    let (status, bill, _) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 9"}))).await;
+    assert!(status.is_success(), "{bill}");
+    let id = bill["id"].as_str().unwrap();
+    let (status, bill, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/lines"), Some(&waiter), Some(json!({"product_id": product["id"], "quantity": 1}))).await;
+    assert!(status.is_success(), "{bill}");
+    assert_eq!(bill["lines"][0]["needs_kitchen"], false);
+    let (_, work, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    assert_eq!(work, json!([]));
+
+    // A category in use stays; an empty one goes.
+    let (status, body, _) = call(&app, "POST", &format!("{drinks}/delete"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "CATEGORY_IN_USE");
+    let (status, _, _) = call(&app, "POST", &format!("{desserts}/delete"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&app, "POST", &format!("{desserts}/delete"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Hiding its last product frees it: hidden products move to "Otros".
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/products/{}/disable", product["id"].as_str().unwrap()), Some(&admin), Some(json!({}))).await;
+    assert!(status.is_success());
+    let (status, body, _) = call(&app, "POST", &format!("{drinks}/delete"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, listed, _) = call(&app, "GET", &base, Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(listed.as_array().unwrap().iter().all(|item| item["name"] != "Para tomar" && item["name"] != "Postres"), "{listed}");
+
+    // Only admins keep the list.
+    for (method, uri) in [("GET", &base), ("POST", &base), ("POST", &drinks)] {
+        let body = (method == "POST").then(|| json!({"name": "Mía"}));
+        let (status, _, _) = call(&app, method, uri, Some(&waiter), body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_product_is_for_admins_keeps_sales_and_frees_its_name() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, _) = round_fixture(&app).await;
+    let id = add_bill(&app, &admin, &waiter, &company, &branch, "Soup", "Mesa 1").await;
+    let bill_uri = format!("/api/v1/bills/{id}");
+    let (_, before, _) = call(&app, "GET", &bill_uri, Some(&waiter), None).await;
+    let delete = format!("/api/v1/products/{}/disable", before["lines"][0]["product_id"].as_str().unwrap());
+    let (status, _, _) = call(&app, "POST", &delete, Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = call(&app, "POST", &delete, Some(&admin), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, catalog, _) = call(&app, "GET", "/api/v1/catalog", Some(&waiter), None).await;
+    assert!(catalog.as_array().unwrap().iter().all(|item| item["name"] != "Soup"), "{catalog}");
+    let (_, after, _) = call(&app, "GET", &bill_uri, Some(&waiter), None).await;
+    assert_eq!(after, before);
+
+    let products = format!("/api/v1/companies/{company}/products");
+    let (status, body, _) = call(&app, "POST", &products, Some(&admin), Some(json!({"name": "Soup"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body, _) = call(&app, "POST", &products, Some(&admin), Some(json!({"name": "Soup"}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}

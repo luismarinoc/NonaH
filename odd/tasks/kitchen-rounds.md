@@ -78,5 +78,12 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
 - T11 [S8] parent — `GET /api/v1/kitchen/lines` and `/voids` accept `branch_id` from the platform admin only. RED: 403 instead of 200.
 - T12 [S9] parent — the root routes by role; the kitchen screen resolves the session first. RED: missing in the served scripts.
 
+- S10. "Cuando se agrega un nuevo producto, tienes como nombre "Familia". Eso deberíamos poner otro nombre, no sé. Y lo otro, que no se escriba. Y debería haber también un mantenedor de grupo de familia."
+  Check: the product sheet picks "Categoría" from a list; "Categorías" creates, renames and deletes empty ones.
+- S11. "En los productos no tengo forma de eliminar el producto a sí mismo. Solo los administradores pueden eliminar productos."
+  Check: "Eliminar" replaces "Ocultar" on the menu, only an admin can do it, past sales stay, and the name can be used again.
+- T14 [S11] parent — the hidden row stays for its sales; the unique name now covers active products only (migration 019).
+- T13 [S10] parent — migration 019 gives categories their own table. The kitchen exemption moves from the name to the category, so renaming "Bebidas" does not send drinks to the kitchen. "Otros" is fixed.
+
 - L14. Independent verification of T9 found that lowering a line the cook had marked ready still wrote an ANULADO. Decision: the rule of L7.3 applies to every withdrawal, only unfinished work is announced. `removed_sent_units_become_branch_scoped_dismissible_kitchen_notices` encoded the old behavior by marking the line ready first, so it changed. Correcting the note of a cooked line still announces it, because that dish has to be made again. Not a defect: a drink taken in two rounds is two rows, each with its own quantity on screen and in the server; the product total only applies to kitchen lines.
 - L13. Live check in the browser against a scratch database (2026-12-29): a drink-only table shows no send button; sent 2 plus two "+" gives 2 sent, 2 draft, $10.000; lowering to 1 drops the drafts first and leaves one ANULADO unit; the kitchen shows both rounds in columns and no drink. The send button is now hidden instead of dimmed (S6), commit f99c82f.

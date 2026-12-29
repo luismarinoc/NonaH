@@ -716,6 +716,8 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   padding: 0.6rem 0.8rem;
   box-shadow: 0 1px 2px rgb(20 41 80 / 0.08);
 }
+.category-row > div:first-child { flex: 1 1 auto; display: grid; gap: 0.25rem; min-width: 0; }
+.category-row input { width: 100%; min-height: 2.6rem; }
 .menu-row strong { display: block; }
 .menu-row small { color: var(--muted); }
 .menu-description { margin: 0.2rem 0 0; font-size: 0.85rem; color: var(--stone-200); }

@@ -54,7 +54,10 @@ async function api(method, path, body) {
       "Each ingredient must be 40 characters or fewer, without |": "Cada ingrediente puede tener hasta 40 letras y sin el signo |.",
       "A product takes up to 30 ingredients": "Un producto puede tener hasta 30 ingredientes.",
       "Description must be 300 characters or fewer": "La descripción puede tener hasta 300 letras.",
-      "Family must be 40 characters or fewer": "La familia puede tener hasta 40 letras.",
+      "Family must be 40 characters or fewer": "La categoría puede tener hasta 40 letras y sin el signo |.",
+      "Category name is required": "Escribí el nombre de la categoría.",
+      "Category already exists": "Esa categoría ya existe.",
+      "Category still has products": "Todavía tiene productos. Cambialos de categoría antes de eliminarla.",
       "Name is required": "Escribí el nombre del producto.",
       "Name must be 80 characters or fewer": "El nombre puede tener hasta 80 letras.",
       "Ask an administrator to reopen this bill": "Pasaron más de 10 minutos. Pedile al administrador que la reabra.",
@@ -536,6 +539,7 @@ function setupScreen() {
     const nav = document.querySelector("#local-nav");
     for (const item of [
       ["Carta", () => menuScreen()],
+      ["Categorías", () => categoriesScreen()],
       ["Personal", () => staffScreen()],
       ["Ahora en el local", () => dayScreen()],
       ["Cocina", () => location.assign("/kitchen.html?branch=" + encodeURIComponent(state.branchId))],
@@ -552,12 +556,11 @@ function setupScreen() {
   async function menuScreen() {
     screen("Carta", `
       <div class="menu-admin">
-        <section class="menu-list" id="priced" aria-label="Productos por familia"></section>
+        <section class="menu-list" id="priced" aria-label="Productos por categoría"></section>
         <form id="product" class="sheet" autocomplete="off">
           <h2 id="sheet-title">Nuevo producto</h2>
           <p class="hint">Un solo menú para toda la empresa: el producto y su precio aparecen en todas las sucursales.</p>
-          <label>Familia<input name="category" list="families" maxlength="40" placeholder="Ej. Hamburguesas"></label>
-          <datalist id="families"></datalist>
+          <label>Categoría<select name="category" required></select></label>
           <label>Nombre<input name="name" maxlength="80" required></label>
           <label>Precio<input name="amount" inputmode="numeric" pattern="[0-9]*" required placeholder="Ej. 9500"></label>
           <label>Descripción<textarea name="description" maxlength="300" rows="3" placeholder="Lo que el garzón le cuenta al cliente"></textarea></label>
@@ -646,7 +649,7 @@ function setupScreen() {
     }
     function editSheet(product) {
       editing = product;
-      form.elements.category.value = product.category === "Otros" ? "" : product.category;
+      form.elements.category.value = product.category || "Otros";
       form.elements.name.value = product.name;
       form.elements.amount.value = String(product.amount || "");
       form.elements.description.value = product.description || "";
@@ -692,15 +695,129 @@ function setupScreen() {
       }
     };
     renderIngredients();
+    const categories = await api("GET", "/api/v1/companies/" + state.companyId + "/categories");
+    const names = categories.filter((category) => !category.is_default).map((category) => category.name);
+    const picker = form.elements.category;
+    const hint = document.createElement("option");
+    hint.value = "";
+    hint.disabled = true;
+    hint.selected = true;
+    hint.defaultSelected = true;
+    hint.textContent = "Elegí una categoría";
+    picker.append(hint);
+    for (const name of [...names, "Otros"]) {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      picker.append(option);
+    }
     await loadProducts(editSheet);
+  }
+
+  async function categoriesScreen() {
+    screen("Categorías", `
+      <div class="menu-admin">
+        <section class="menu-list" id="category-list" aria-label="Categorías de la carta"></section>
+        <form id="new-category" class="sheet" autocomplete="off">
+          <h2>Nueva categoría</h2>
+          <p class="hint">Las categorías agrupan los productos de la carta en todas las sucursales.</p>
+          <label>Nombre<input name="name" maxlength="40" required placeholder="Ej. Postres"></label>
+          <div class="sheet-actions"><button class="primary" type="submit">Agregar categoría</button></div>
+          <p class="error"></p>
+        </form>
+      </div>`, { panelClass: "selling", back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }), backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName, branch: state.branchName });
+    const form = document.querySelector("#new-category");
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      try {
+        await api("POST", "/api/v1/companies/" + state.companyId + "/categories", { name: form.elements.name.value });
+        form.reset();
+        await loadCategories();
+        showError({ message: "" });
+      } catch (error) {
+        showError(error);
+      }
+    };
+    await loadCategories();
+  }
+
+  async function loadCategories() {
+    const categories = await api("GET", "/api/v1/companies/" + state.companyId + "/categories");
+    const box = document.querySelector("#category-list");
+    box.replaceChildren();
+    if (categories.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = "Todavía no hay categorías.";
+      box.append(empty);
+    }
+    const run = async (work) => {
+      try {
+        await work();
+        await loadCategories();
+        showError({ message: "" });
+      } catch (error) {
+        showError(error);
+      }
+    };
+    for (const category of categories) {
+      const row = document.createElement("form");
+      row.className = "menu-row category-row";
+      const info = document.createElement("div");
+      const meta = document.createElement("small");
+      meta.textContent = category.products + (category.products === 1 ? " producto" : " productos") + (category.needs_kitchen ? "" : " · no pasa por cocina");
+      const actions = document.createElement("div");
+      actions.className = "menu-actions";
+      if (category.is_default) {
+        const name = document.createElement("strong");
+        name.textContent = category.name;
+        meta.textContent += " · para lo que no tiene categoría";
+        info.append(name, meta);
+      } else {
+        const name = document.createElement("input");
+        name.value = category.name;
+        name.maxLength = 40;
+        name.required = true;
+        name.setAttribute("aria-label", "Nombre de " + category.name);
+        const save = document.createElement("button");
+        save.type = "submit";
+        save.textContent = "Cambiar nombre";
+        save.disabled = true;
+        name.oninput = () => {
+          save.disabled = name.value.trim() === category.name || !name.value.trim();
+        };
+        row.onsubmit = (event) => {
+          event.preventDefault();
+          run(() => api("POST", "/api/v1/categories/" + category.id, { name: name.value }));
+        };
+        info.append(name, meta);
+        actions.append(save);
+        if (category.products === 0) {
+          const remove = document.createElement("button");
+          remove.type = "button";
+          remove.className = "back";
+          remove.textContent = "Eliminar";
+          let armed = false;
+          remove.onclick = () => {
+            if (!armed) {
+              armed = true;
+              remove.textContent = "¿Seguro?";
+              return;
+            }
+            run(() => api("POST", "/api/v1/categories/" + category.id + "/delete", {}));
+          };
+          actions.append(remove);
+        }
+      }
+      row.append(info, actions);
+      box.append(row);
+    }
   }
 
   async function loadProducts(onEdit) {
     const products = await api("GET", "/api/v1/branches/" + state.branchId + "/products");
     const box = document.querySelector("#priced");
     box.replaceChildren();
-    const families = document.querySelector("#families");
-    if (families) families.replaceChildren();
     const groups = new Map();
     for (const item of products) {
       const family = item.category || "Otros";
@@ -714,11 +831,6 @@ function setupScreen() {
       box.append(empty);
     }
     for (const [family, items] of groups) {
-      if (families && family !== "Otros") {
-        const option = document.createElement("option");
-        option.value = family;
-        families.append(option);
-      }
       const section = document.createElement("section");
       section.className = "family";
       const head = document.createElement("h3");
@@ -746,15 +858,15 @@ function setupScreen() {
         edit.type = "button";
         edit.textContent = "Editar";
         edit.onclick = () => onEdit && onEdit(item);
-        const hide = document.createElement("button");
-        hide.type = "button";
-        hide.className = "back";
-        hide.textContent = "Ocultar";
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "back";
+        remove.textContent = "Eliminar";
         let armed = false;
-        hide.onclick = async () => {
+        remove.onclick = async () => {
           if (!armed) {
             armed = true;
-            hide.textContent = "¿Seguro?";
+            remove.textContent = "¿Seguro?";
             return;
           }
           await api("POST", "/api/v1/products/" + item.id + "/disable", {});
@@ -762,7 +874,7 @@ function setupScreen() {
         };
         const actions = document.createElement("div");
         actions.className = "menu-actions";
-        actions.append(edit, hide);
+        actions.append(edit, remove);
         row.append(info, actions);
         section.append(row);
       }

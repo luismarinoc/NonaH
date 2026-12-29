@@ -75,7 +75,7 @@ pub async fn bootstrap_admin(
 
 pub async fn reset_database(pool: &PgPool) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "TRUNCATE kitchen_voids, bill_reopenings, bill_lines, bills, branch_prices, products, audit_events, login_attempts,
+        "TRUNCATE kitchen_voids, bill_reopenings, bill_lines, bills, branch_prices, products, product_categories, audit_events, login_attempts,
          cash_sessions, sessions, user_operational_contexts, user_branches, company_memberships,
          branches, companies, users RESTART IDENTITY CASCADE",
     )
@@ -117,6 +117,9 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/cash-sessions/open", post(open_cash))
         .route("/api/v1/operations/ping", post(ping))
         .route("/api/v1/companies/{id}/products", post(create_product))
+        .route("/api/v1/companies/{id}/categories", get(list_categories).post(create_category))
+        .route("/api/v1/categories/{id}", post(rename_category))
+        .route("/api/v1/categories/{id}/delete", post(delete_category))
         .route("/api/v1/branches/{id}/prices", post(set_price))
         .route("/api/v1/bills", post(open_bill))
         .route("/api/v1/bills/{id}", get(get_bill))
@@ -1906,35 +1909,223 @@ fn product_sheet(body: &ProductBody) -> Result<ProductSheet, Response> {
     Ok(ProductSheet { name, category, description, ingredients, removables })
 }
 
-/// Reuses the sort of an existing family (case-insensitive) or places a new
-/// family after the others, before the default one.
-async fn family_sort(state: &AppState, company_id: Uuid, category: &str) -> (String, i32) {
-    if category == DEFAULT_CATEGORY {
-        return (category.to_string(), DEFAULT_CATEGORY_SORT);
-    }
-    let existing = sqlx::query_as::<_, (String, i32)>(
-        "SELECT category, category_sort FROM products
-         WHERE company_id = $1 AND lower(category) = lower($2)
-         ORDER BY category_sort LIMIT 1",
+/// Finds a category by name, ignoring case, or adds it after the others and
+/// before the default one. Returns its stored name and position.
+async fn ensure_category(state: &AppState, company_id: Uuid, name: &str) -> Result<(String, i32), sqlx::Error> {
+    add_category(state, company_id, name).await?;
+    sqlx::query_as::<_, (String, i32)>(
+        "SELECT name, sort FROM product_categories WHERE company_id = $1 AND lower(name) = lower($2)",
     )
     .bind(company_id)
-    .bind(category)
-    .fetch_optional(&state.pool)
-    .await
-    .ok()
-    .flatten();
-    if let Some(found) = existing {
-        return found;
-    }
-    let next = sqlx::query_scalar::<_, i32>(
-        "SELECT COALESCE(max(category_sort), 0) + 1 FROM products WHERE company_id = $1 AND category_sort < $2",
-    )
-    .bind(company_id)
-    .bind(DEFAULT_CATEGORY_SORT)
+    .bind(name)
     .fetch_one(&state.pool)
     .await
-    .unwrap_or(1);
-    (category.to_string(), next.min(DEFAULT_CATEGORY_SORT - 1))
+}
+
+/// Adds a category unless the name is taken, in which case it returns `None`.
+async fn add_category(state: &AppState, company_id: Uuid, name: &str) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO product_categories (id, company_id, name, sort, needs_kitchen)
+         SELECT $1, $2, $3,
+                CASE WHEN $3 = $4 THEN $5
+                     ELSE LEAST(COALESCE((SELECT max(sort) FROM product_categories WHERE company_id = $2 AND sort < $5), 0) + 1, $5 - 1) END,
+                lower($3) <> lower($6)
+         ON CONFLICT DO NOTHING
+         RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(company_id)
+    .bind(name)
+    .bind(DEFAULT_CATEGORY)
+    .bind(DEFAULT_CATEGORY_SORT)
+    .bind(KITCHEN_EXEMPT_CATEGORY)
+    .fetch_optional(&state.pool)
+    .await
+}
+
+#[derive(Deserialize)]
+struct CategoryBody {
+    name: String,
+}
+
+/// A name an admin may give a category. The default one is not theirs to take.
+fn category_name(body: &CategoryBody) -> Result<String, Response> {
+    let name = body.name.trim().to_string();
+    if name.is_empty() {
+        return Err(error_response(StatusCode::BAD_REQUEST, "INVALID_CATEGORY", "Category name is required"));
+    }
+    if name.chars().count() > 40 || name.contains('|') {
+        return Err(error_response(StatusCode::BAD_REQUEST, "INVALID_CATEGORY", "Family must be 40 characters or fewer"));
+    }
+    if name.to_lowercase() == DEFAULT_CATEGORY.to_lowercase() {
+        return Err(category_taken());
+    }
+    Ok(name)
+}
+
+fn category_taken() -> Response {
+    error_response(StatusCode::CONFLICT, "CONFLICT", "Category already exists")
+}
+
+/// Categories with how many visible products each one holds.
+async fn category_rows(state: &AppState, company_id: Uuid, only: Option<Uuid>) -> Result<Vec<Value>, sqlx::Error> {
+    let rows = sqlx::query_as::<_, (Uuid, String, bool, i64)>(
+        "SELECT c.id, c.name, c.needs_kitchen,
+                (SELECT count(*) FROM products p
+                 WHERE p.company_id = c.company_id AND p.category = c.name AND p.status = 'active')
+         FROM product_categories c
+         WHERE c.company_id = $1 AND ($2::uuid IS NULL OR c.id = $2)
+         ORDER BY c.sort, c.name",
+    )
+    .bind(company_id)
+    .bind(only)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, needs_kitchen, products)| {
+            json!({"id": id, "is_default": name == DEFAULT_CATEGORY, "name": name, "needs_kitchen": needs_kitchen, "products": products})
+        })
+        .collect())
+}
+
+async fn list_categories(State(state): State<AppState>, headers: HeaderMap, Path(company_id): Path<Uuid>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await {
+        return forbidden();
+    }
+    match category_rows(&state, company_id, None).await {
+        Ok(rows) => Json(rows).into_response(),
+        Err(_) => internal(),
+    }
+}
+
+async fn create_category(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(company_id): Path<Uuid>,
+    Json(body): Json<CategoryBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await {
+        return forbidden();
+    }
+    let name = match category_name(&body) {
+        Ok(name) => name,
+        Err(response) => return response,
+    };
+    let id = match add_category(&state, company_id, &name).await {
+        Ok(Some(id)) => id,
+        Ok(None) => return category_taken(),
+        Err(_) => return internal(),
+    };
+    match category_rows(&state, company_id, Some(id)).await {
+        Ok(mut rows) if rows.len() == 1 => created(rows.remove(0)),
+        _ => internal(),
+    }
+}
+
+/// The company of a category the actor may change. The default category is
+/// where products without one live, so nobody renames or deletes it.
+async fn editable_category(state: &AppState, actor: &Actor, id: Uuid) -> Result<Uuid, Response> {
+    let found = sqlx::query_as::<_, (Uuid, String)>("SELECT company_id, name FROM product_categories WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|_| internal())?;
+    let Some((company_id, name)) = found else {
+        return Err(if actor.is_platform_admin { not_found() } else { forbidden() });
+    };
+    if !actor.is_platform_admin && !company_admin(state, actor.user_id, company_id).await {
+        return Err(forbidden());
+    }
+    if name == DEFAULT_CATEGORY {
+        return Err(error_response(StatusCode::CONFLICT, "DEFAULT_CATEGORY", "The default category cannot change"));
+    }
+    Ok(company_id)
+}
+
+/// Renames a category; the foreign key renames it on its products. Giving a
+/// category the exempt name exempts it, and an exempt one stays exempt.
+async fn rename_category(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(body): Json<CategoryBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let company_id = match editable_category(&state, &actor, id).await {
+        Ok(company_id) => company_id,
+        Err(response) => return response,
+    };
+    let name = match category_name(&body) {
+        Ok(name) => name,
+        Err(response) => return response,
+    };
+    let renamed = sqlx::query(
+        "UPDATE product_categories SET name = $2, needs_kitchen = needs_kitchen AND lower($2) <> lower($3) WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&name)
+    .bind(KITCHEN_EXEMPT_CATEGORY)
+    .execute(&state.pool)
+    .await;
+    match renamed {
+        Ok(_) => {}
+        Err(error) if is_unique_violation(&error) => return category_taken(),
+        Err(_) => return internal(),
+    }
+    match category_rows(&state, company_id, Some(id)).await {
+        Ok(mut rows) if rows.len() == 1 => Json(rows.remove(0)).into_response(),
+        Ok(_) => not_found(),
+        Err(_) => internal(),
+    }
+}
+
+/// Deletes a category without visible products. Hidden products cannot be
+/// moved by hand, so they go to the default category instead of blocking it.
+async fn delete_category(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<Uuid>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let company_id = match editable_category(&state, &actor, id).await {
+        Ok(company_id) => company_id,
+        Err(response) => return response,
+    };
+    let Ok((fallback, sort)) = ensure_category(&state, company_id, DEFAULT_CATEGORY).await else {
+        return internal();
+    };
+    let Ok(mut tx) = state.pool.begin().await else {
+        return internal();
+    };
+    let moved = sqlx::query(
+        "UPDATE products p SET category = $2, category_sort = $3
+         FROM product_categories c
+         WHERE c.id = $1 AND p.company_id = c.company_id AND p.category = c.name AND p.status <> 'active'",
+    )
+    .bind(id)
+    .bind(&fallback)
+    .bind(sort)
+    .execute(&mut *tx)
+    .await;
+    if moved.is_err() {
+        return internal();
+    }
+    // The foreign key refuses while a visible product still uses it.
+    let deleted = sqlx::query("DELETE FROM product_categories WHERE id = $1").bind(id).execute(&mut *tx).await;
+    match deleted {
+        Ok(_) if tx.commit().await.is_ok() => Json(json!({"id": id})).into_response(),
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("23503") => {
+            error_response(StatusCode::CONFLICT, "CATEGORY_IN_USE", "Category still has products")
+        }
+        _ => internal(),
+    }
 }
 
 fn sheet_json(id: Uuid, sheet: &ProductSheet) -> Value {
@@ -1964,7 +2155,9 @@ async fn create_product(
         Ok(sheet) => sheet,
         Err(response) => return response,
     };
-    let (category, sort) = family_sort(&state, company_id, &sheet.category).await;
+    let Ok((category, sort)) = ensure_category(&state, company_id, &sheet.category).await else {
+        return error_response(StatusCode::CONFLICT, "CONFLICT", "Product was not created");
+    };
     sheet.category = category;
     let id = Uuid::new_v4();
     let inserted = sqlx::query(
@@ -2013,7 +2206,9 @@ async fn update_product(
         Ok(sheet) => sheet,
         Err(response) => return response,
     };
-    let (category, sort) = family_sort(&state, company_id, &sheet.category).await;
+    let Ok((category, sort)) = ensure_category(&state, company_id, &sheet.category).await else {
+        return error_response(StatusCode::CONFLICT, "CONFLICT", "Product was not created");
+    };
     sheet.category = category;
     let updated = sqlx::query(
         "UPDATE products
@@ -2279,13 +2474,13 @@ async fn add_line(
         return error_response(StatusCode::CONFLICT, "BILL_CLOSED", "Bill is not open");
     }
     let price = sqlx::query_as::<_, (String, i32, bool)>(
-        "SELECT p.name, p.price, p.category = $3
+        "SELECT p.name, p.price, NOT c.needs_kitchen
          FROM products p
+         JOIN product_categories c ON c.company_id = p.company_id AND c.name = p.category
          WHERE p.id = $1 AND p.company_id = $2 AND p.status = 'active' AND p.price IS NOT NULL",
     )
     .bind(body.product_id)
     .bind(company_id)
-    .bind(KITCHEN_EXEMPT_CATEGORY)
     .fetch_optional(&mut *tx)
     .await;
     let Ok(Some((name, unit_amount, exempt))) = price else {
