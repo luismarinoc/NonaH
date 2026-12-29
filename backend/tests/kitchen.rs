@@ -1134,16 +1134,26 @@ fn a_comanda_is_marked_only_after_an_hour_and_a_half() {
     let script = include_str!("../static/kitchen.js");
     let style = include_str!("../static/kitchen.css");
     // Fifteen minutes used to repaint the card; that is ordinary cooking time.
-    assert!(!script.contains("classList.add(\"late\")"));
-    assert!(!style.contains(".late"));
-    assert!(script.contains("const LONG_WAIT_MINUTES = 90;"));
-    assert!(script.contains("if (line.minutes_waiting >= LONG_WAIT_MINUTES) node.classList.add(\"waited\");"));
-    // A quiet mark: an amber edge and the amber time, never a new size.
-    assert!(style.contains(".comanda.waited { border-color: var(--warn);"));
-    assert!(style.contains(".comanda.waited .waiting { color: var(--warn); }"));
-    assert!(!style.contains(".waited .item"));
-    // The wait still reads on each comanda, and the heading still counts the slow ones.
-    assert!(script.contains("line.minutes_waiting + \" min\""));
+    // The very mark a waiter already reads on a table: the same band, the same
+    // words, the same hours, so one house has one language for a long wait.
+    let floor_script = include_str!("../static/app.js");
+    let floor_style = include_str!("../static/app.css");
+    assert!(script.contains("const LATE_MINUTES = 90;"));
+    assert!(floor_script.contains("const LATE_TABLE_MINUTES = 90;"));
+    for mark in ["late-flag", "\"+1 h 30\""] {
+        assert!(script.contains(mark), "the kitchen shows {mark}");
+        assert!(floor_script.contains(mark), "and the waiter shows the same {mark}");
+    }
+    assert!(script.contains("node.classList.add(\"late\")"));
+    assert!(style.contains(".comanda.late { position: relative; border: 2px solid var(--accent); padding-top: 1.55rem; }"));
+    assert!(style.contains(".comanda.late .late-flag {"));
+    assert!(floor_style.contains(".tables-zone .open-bills button.late .late-flag {"));
+    // And the wait reads in hours once it passes one, exactly as on a table.
+    for form in ["recién llegó", "\" h\"", "\" min\""] {
+        assert!(script.contains(form), "the kitchen says {form}");
+        assert!(floor_script.contains(form), "and the waiter says the same {form}");
+    }
+    assert!(script.contains("waitLabel(line.minutes_waiting)"));
     assert!(script.contains("line.minutes_waiting >= 15"));
     assert!(script.contains("comandas demoradas"));
 }

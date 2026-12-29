@@ -1,8 +1,18 @@
 const statusNode = document.querySelector("#status");
 const linesNode = document.querySelector("#lines");
-// An hour and a half is no longer ordinary cooking time, so the comanda gets a
-// quiet mark. Fifteen minutes is still just the count in the heading.
-const LONG_WAIT_MINUTES = 90;
+// An hour and a half is no longer ordinary cooking time. A waiter already reads
+// that very mark on a table, so the kitchen uses the same band and the same
+// words. Fifteen minutes is still just the count in the heading.
+const LATE_MINUTES = 90;
+
+// The same wait a waiter reads on a table: minutes up to an hour, hours after.
+function waitLabel(minutes) {
+  const value = Number(minutes) || 0;
+  if (value < 1) return "recién llegó";
+  if (value < 60) return value + " min";
+  const rest = value % 60;
+  return Math.floor(value / 60) + " h" + (rest ? " " + rest + " min" : "");
+}
 const zonesNode = document.querySelector("#zones");
 
 // Forms and cancellations use #lines; the comandas live in the two zones.
@@ -284,7 +294,14 @@ async function refresh() {
         const zone = line.service === "takeaway" ? togoZone : roomZone;
         const node = document.createElement("li");
         node.className = "comanda";
-        if (line.minutes_waiting >= LONG_WAIT_MINUTES) node.classList.add("waited");
+        if (line.minutes_waiting >= LATE_MINUTES) {
+          node.classList.add("late");
+          const flag = document.createElement("span");
+          flag.className = "late-flag";
+          flag.textContent = "+1 h 30";
+          flag.title = "Lleva más de una hora y media esperando";
+          node.append(flag);
+        }
         // The server sends the longest wait first, so this is the cooking order.
         const turn = document.createElement("span");
         turn.className = "turn";
@@ -298,7 +315,7 @@ async function refresh() {
         table.textContent = line.table_label || "Sin mesa";
         const waiting = document.createElement("span");
         waiting.className = "waiting";
-        waiting.textContent = line.minutes_waiting + " min";
+        waiting.textContent = waitLabel(line.minutes_waiting);
         const heading = document.createElement("header");
         heading.className = "comanda-heading";
         heading.append(turn, table);
