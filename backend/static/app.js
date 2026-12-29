@@ -483,6 +483,7 @@ function setupScreen() {
         top.append(el("strong", "now-table", bill.table_label || "Sin mesa"), el("span", "now-total", money(bill.total)));
         const meta = el("div", "now-meta");
         meta.append(el("span", "", bill.waiter));
+        if (bill.service === "takeaway") meta.append(el("span", "togo", "Para llevar"));
         meta.append(el("span", "", bill.items + (bill.items === 1 ? " producto" : " productos")));
         if (status === "open") meta.append(el("span", "", "desde " + (bill.opened_at || "")));
         if (status === "closed") meta.append(el("span", "", "cerró " + (bill.closed_at || "")));
@@ -651,9 +652,11 @@ async function floor() {
             <input id="table" maxlength="40" autocomplete="off" placeholder="Nombre de la mesa, ej. Mesa 5">
             <button class="primary" type="submit">Abrir mesa</button>
             <button type="button" id="new-table-cancel">Cancelar</button>
+            <div class="service-pick" id="new-service" role="group" aria-label="Para comer aquí o para llevar"><button type="button" data-service="dine_in">Comer aquí</button><button type="button" data-service="takeaway">Para llevar</button></div>
           </form>
           <p class="flash" id="flash"></p>
         </section>
+        <p class="menu-hint" id="menu-hint">Elegí una mesa o abrí una nueva para ver la carta.</p>
         <section class="zone menu-zone">
           <header class="zone-head"><h2>Carta</h2></header>
           <div class="categories" id="categories"></div>
@@ -666,6 +669,7 @@ async function floor() {
           <span class="kpi-label">Mesa</span>
           <strong id="table-label">Sin mesa</strong>
         </div>
+        <div class="service-pick" id="ticket-service" role="group" aria-label="Para comer aquí o para llevar"><button type="button" data-service="dine_in">Comer aquí</button><button type="button" data-service="takeaway">Para llevar</button></div>
         <div id="lines"></div>
         <p class="total" id="total"></p>
         <button class="primary" id="close" type="button">Cerrar cuenta</button>
@@ -918,6 +922,9 @@ async function floor() {
     document.querySelector("#table-label").textContent = open ? (bill.table_label || "Sin nombre") : "Sin mesa";
     document.querySelector("#table-now").classList.toggle("empty-table", !open);
     document.querySelector("#products").classList.toggle("locked", !open);
+    document.querySelector(".catalog-side").classList.toggle("no-table", !open);
+    ticketService.hidden = !open;
+    if (open) paintService(ticketService, bill.service || "dine_in");
     document.querySelector("#close").disabled = !open;
     document.querySelector("#cancel").disabled = !open;
     if (open && (bill.lines || []).length === 0) {
@@ -959,6 +966,34 @@ async function floor() {
     void strip.offsetWidth;
     strip.classList.add("nudge");
   }
+  let newService = "dine_in";
+  function paintService(group, value) {
+    for (const button of group.querySelectorAll("button")) {
+      const on = button.dataset.service === value;
+      button.classList.toggle("on", on);
+      button.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+  }
+  const newServiceGroup = document.querySelector("#new-service");
+  for (const button of newServiceGroup.querySelectorAll("button")) {
+    button.onclick = () => {
+      newService = button.dataset.service;
+      paintService(newServiceGroup, newService);
+    };
+  }
+  const ticketService = document.querySelector("#ticket-service");
+  for (const button of ticketService.querySelectorAll("button")) {
+    button.onclick = async () => {
+      if (!hasTable() || bill.service === button.dataset.service) return;
+      try {
+        bill = await api("POST", "/api/v1/bills/" + bill.id + "/service", { service: button.dataset.service });
+        renderBill();
+        await renderOpen();
+      } catch (error) {
+        showError(error);
+      }
+    };
+  }
   function showTableForm(show) {
     const form = document.querySelector("#new-table-form");
     form.classList.toggle("open", show);
@@ -970,6 +1005,8 @@ async function floor() {
       renderBill();
       flash("Escribí el nombre y tocá Abrir mesa, o elegí una mesa de arriba.");
       renderOpen().catch(showError);
+      newService = "dine_in";
+      paintService(newServiceGroup, newService);
       const input = document.querySelector("#table");
       input.value = "";
       input.focus();
@@ -1013,6 +1050,12 @@ async function floor() {
       const chipWait = document.createElement("small");
       chipWait.textContent = waitLabel(item.minutes_open);
       button.append(chipName, chipTotal, chipWait);
+      if (item.service === "takeaway") {
+        const togo = document.createElement("em");
+        togo.className = "togo";
+        togo.textContent = "Para llevar";
+        button.append(togo);
+      }
       if (hasTable() && item.id === bill.id) button.classList.add("active");
       button.onclick = async () => {
         try {
@@ -1048,7 +1091,7 @@ async function floor() {
         showTableForm(false);
         flash(name + " ya estaba abierta. Seguimos en esa mesa.");
       } else {
-        const created = await api("POST", "/api/v1/bills", { table_label: name });
+        const created = await api("POST", "/api/v1/bills", { table_label: name, service: newService });
         bill = await api("GET", "/api/v1/bills/" + created.id);
         showTableForm(false);
       }

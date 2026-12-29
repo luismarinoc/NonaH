@@ -114,6 +114,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/bills/{id}/close", post(close_bill))
         .route("/api/v1/bills/{id}/cancel", post(cancel_bill))
         .route("/api/v1/bills/{id}/reopen", post(reopen_bill))
+        .route("/api/v1/bills/{id}/service", post(set_service))
         .route("/api/v1/bills/{id}/operation", post(set_operation_number))
         .route("/api/v1/reports/day", get(day_report))
         .route("/api/v1/me", get(me))
@@ -417,7 +418,7 @@ async fn branch_day(
         return internal();
     };
     let bills = sqlx::query_as::<_, DayBill>(
-        "SELECT b.id, b.table_label, b.status, b.operation_number, u.username AS waiter,
+        "SELECT b.id, b.table_label, b.status, b.service, b.operation_number, u.username AS waiter,
                 to_char(b.created_at AT TIME ZONE br.timezone, 'HH24:MI') AS opened_at,
                 to_char(b.closed_at AT TIME ZONE br.timezone, 'HH24:MI') AS closed_at,
                 COALESCE(sum(bl.quantity), 0)::int AS items,
@@ -487,6 +488,7 @@ async fn branch_day(
             "id": bill.id,
             "table_label": bill.table_label,
             "status": bill.status,
+            "service": bill.service,
             "operation_number": bill.operation_number,
             "waiter": bill.waiter,
             "opened_at": bill.opened_at,
@@ -504,6 +506,7 @@ struct DayBill {
     id: Uuid,
     table_label: Option<String>,
     status: String,
+    service: String,
     operation_number: Option<String>,
     waiter: String,
     opened_at: Option<String>,
@@ -1363,6 +1366,7 @@ async fn set_price(
 #[derive(Deserialize)]
 struct OpenBillBody {
     table_label: Option<String>,
+    service: Option<String>,
 }
 
 async fn open_bill(
@@ -1376,24 +1380,29 @@ async fn open_bill(
     let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
         return revoked();
     };
+    let Some(service) = service_value(body.service.as_deref()) else {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_SERVICE", "Service must be dine_in or takeaway");
+    };
     let id = Uuid::new_v4();
     let label = body.table_label.as_deref().map(str::trim).filter(|value| !value.is_empty());
     let inserted = sqlx::query(
-        "INSERT INTO bills (id, company_id, branch_id, created_by, table_label, status)
-         VALUES ($1, $2, $3, $4, $5, 'open')",
+        "INSERT INTO bills (id, company_id, branch_id, created_by, table_label, status, service)
+         VALUES ($1, $2, $3, $4, $5, 'open', $6)",
     )
     .bind(id)
     .bind(company_id)
     .bind(branch_id)
     .bind(actor.user_id)
     .bind(label)
+    .bind(service)
     .execute(&state.pool)
     .await;
     if inserted.is_err() {
         return internal();
     }
-    bill_event(&state, actor.user_id, company_id, branch_id, "bill.open", id, String::new()).await;
-    created(json!({ "id": id, "status": "open", "table_label": label }))
+    let detail = if service == "takeaway" { "Para llevar".to_string() } else { String::new() };
+    bill_event(&state, actor.user_id, company_id, branch_id, "bill.open", id, detail).await;
+    created(json!({ "id": id, "status": "open", "table_label": label, "service": service }))
 }
 
 #[derive(Deserialize)]
@@ -1872,6 +1881,65 @@ async fn reopen_bill(
     .into_response()
 }
 
+fn service_value(value: Option<&str>) -> Option<&'static str> {
+    match value.map(str::trim) {
+        None | Some("") | Some("dine_in") => Some("dine_in"),
+        Some("takeaway") => Some("takeaway"),
+        Some(_) => None,
+    }
+}
+
+#[derive(Deserialize)]
+struct ServiceBody {
+    service: Option<String>,
+}
+
+/// Switch an open order between eating here and taking it away.
+async fn set_service(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(bill_id): Path<Uuid>,
+    Json(body): Json<ServiceBody>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
+        return revoked();
+    };
+    let Some(service) = body.service.as_deref().and_then(|value| service_value(Some(value))) else {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_SERVICE", "Service must be dine_in or takeaway");
+    };
+    let current = sqlx::query_as::<_, (String, String)>(
+        "SELECT status, service FROM bills WHERE id = $1 AND company_id = $2 AND branch_id = $3 AND created_by = $4",
+    )
+    .bind(bill_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(actor.user_id)
+    .fetch_optional(&state.pool)
+    .await;
+    let Ok(Some((status, before))) = current else {
+        return not_found();
+    };
+    if status != "open" {
+        return error_response(StatusCode::CONFLICT, "BILL_CLOSED", "Bill is not open");
+    }
+    if before != service {
+        let updated = sqlx::query("UPDATE bills SET service = $2 WHERE id = $1 AND status = 'open'")
+            .bind(bill_id)
+            .bind(service)
+            .execute(&state.pool)
+            .await;
+        if updated.is_err() {
+            return internal();
+        }
+        let detail = if service == "takeaway" { "Para llevar" } else { "Comer aquí" };
+        bill_event(&state, actor.user_id, company_id, branch_id, "bill.service", bill_id, detail.to_string()).await;
+    }
+    bill_summary(&state, bill_id, None).await
+}
+
 /// One line per table action for the admin log. A failed log write never
 /// blocks service at the table; the action itself already succeeded.
 async fn bill_event(
@@ -2142,13 +2210,13 @@ struct ReportLine {
 }
 
 async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<String>) -> Response {
-    let stored = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
-        "SELECT status, operation_number, table_label FROM bills WHERE id = $1",
+    let stored = sqlx::query_as::<_, (String, Option<String>, Option<String>, String)>(
+        "SELECT status, operation_number, table_label, service FROM bills WHERE id = $1",
     )
     .bind(bill_id)
     .fetch_one(&state.pool)
     .await;
-    let Ok((status, stored_number, table_label)) = stored else {
+    let Ok((status, stored_number, table_label, service)) = stored else {
         return internal();
     };
     let total: i64 = sqlx::query_scalar(
@@ -2169,6 +2237,7 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
         "id": bill_id,
         "status": status,
         "table_label": table_label,
+        "service": service,
         "total": total,
         "operation_number": operation_number.or(stored_number),
         "lines": lines.iter().map(|line| json!({
@@ -2309,7 +2378,7 @@ async fn open_bills(State(state): State<AppState>, headers: HeaderMap) -> Respon
         return revoked();
     };
     let rows = sqlx::query_as::<_, OpenBill>(
-        "SELECT b.id, b.table_label, COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total,
+        "SELECT b.id, b.table_label, b.service, COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total,
                 floor(extract(epoch FROM now() - b.created_at) / 60)::int AS minutes_open
          FROM bills b
          LEFT JOIN bill_lines bl ON bl.bill_id = b.id
@@ -2328,6 +2397,7 @@ async fn open_bills(State(state): State<AppState>, headers: HeaderMap) -> Respon
     Json(json!(rows.iter().map(|row| json!({
         "id": row.id,
         "table_label": row.table_label,
+        "service": row.service,
         "total": row.total,
         "minutes_open": row.minutes_open
     })).collect::<Vec<_>>()))
@@ -2338,6 +2408,7 @@ async fn open_bills(State(state): State<AppState>, headers: HeaderMap) -> Respon
 struct OpenBill {
     id: Uuid,
     table_label: Option<String>,
+    service: String,
     total: i64,
     minutes_open: i32,
 }
@@ -2365,8 +2436,8 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap) -> Res
     if !authorized {
         return forbidden();
     }
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, String, i32, String)>(
-        "SELECT bl.id, b.id, b.table_label, bl.name, bl.quantity, bl.note
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, String, i32, String, String)>(
+        "SELECT bl.id, b.id, b.table_label, bl.name, bl.quantity, bl.note, b.service
          FROM bills b
          JOIN bill_lines bl ON bl.bill_id = b.id
          WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'open' AND bl.ready = false
@@ -2379,10 +2450,11 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap) -> Res
     let Ok(rows) = rows else {
         return internal();
     };
-    Json(json!(rows.iter().map(|(line_id, bill_id, table_label, name, quantity, note)| json!({
+    Json(json!(rows.iter().map(|(line_id, bill_id, table_label, name, quantity, note, service)| json!({
         "id": line_id,
         "bill_id": bill_id,
         "table_label": table_label,
+        "service": service,
         "name": name,
         "quantity": quantity,
         "note": note

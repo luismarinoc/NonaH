@@ -137,6 +137,13 @@ async fn kitchen_sees_only_open_lines_in_its_active_branch_from_all_waiters() {
     assert_eq!(lines.len(), 2);
     assert!(lines.iter().any(|line| line["bill_id"] == first_id && line["name"] == "Sopa" && line["quantity"] == 2));
     assert!(lines.iter().any(|line| line["bill_id"] == second_id && line["name"] == "Pan" && line["quantity"] == 2));
+    assert!(lines.iter().all(|line| line["service"] == "dine_in"), "{lines:?}");
+    let (status, body, _) = call(&app, "POST", &format!("/api/v1/bills/{second_id}/service"), Some(&second), Some(json!({"service": "takeaway"}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, lines_now, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
+    let lines_now = lines_now.as_array().unwrap();
+    assert!(lines_now.iter().any(|line| line["bill_id"] == second_id && line["service"] == "takeaway"));
+    assert!(lines_now.iter().any(|line| line["bill_id"] == first_id && line["service"] == "dine_in"));
     let sopa = lines.iter().find(|line| line["name"] == "Sopa").unwrap();
     let (denied, _, _) = call(
         &app,

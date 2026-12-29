@@ -125,6 +125,12 @@ async function refresh() {
       const table = document.createElement("span");
       table.className = "table";
       table.textContent = line.table_label || "Sin mesa";
+      if (line.service === "takeaway") {
+        const togo = document.createElement("strong");
+        togo.className = "togo";
+        togo.textContent = "PARA LLEVAR";
+        table.append(" ", togo);
+      }
       const item = document.createElement("span");
       item.className = "item";
       item.textContent = line.quantity + " × " + line.name + (line.note ? " (" + line.note + ")" : "");

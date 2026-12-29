@@ -479,3 +479,54 @@ button.primary, .builder button.add { color: var(--on-accent); }
 button.primary:hover, .builder button.add:hover { background: var(--accent-hover); }
 .kpi, .now-tile, .move, .day-stat, .day-bill { box-shadow: 0 1px 2px rgb(20 41 80 / 0.08); }
 .flash { color: var(--accent-text); }
+
+/* Eat here or take away */
+.service-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; margin: 0 0 0.6rem; }
+.new-table .service-pick { grid-column: 1 / -1; margin: 0; }
+.service-pick[hidden] { display: none; }
+.service-pick button {
+  min-height: 3rem;
+  background: transparent;
+  border: 1px solid var(--line-strong);
+  color: var(--text);
+  font-weight: 600;
+}
+.service-pick button.on { background: var(--brand-indigo); border-color: var(--brand-indigo); color: #ffffff; }
+.ticket .service-pick button.on { background: var(--stone-100); border-color: var(--stone-100); color: var(--brand-indigo); }
+.togo {
+  display: inline-block;
+  font-style: normal;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.tables-zone .open-bills button.active .togo { color: #ffb08f; }
+.menu-hint { display: none; }
+.catalog-side.no-table .menu-zone { display: none; }
+.catalog-side.no-table .menu-hint {
+  display: block;
+  margin: 0;
+  padding: 1.4rem;
+  border: 2px dashed var(--line-strong);
+  border-radius: 1rem;
+  text-align: center;
+  color: var(--muted);
+  font-weight: 600;
+}
+.catalog-side.choosing .menu-hint { display: none; }
+
+/* Even rhythm in the ticket column */
+.ticket { display: grid; gap: 0.75rem; align-content: start; }
+.ticket > * { margin: 0; }
+.ticket .total { margin: 0.1rem 0; }
+.ticket #lines { display: grid; gap: 0.45rem; }
+.ticket #lines .line { margin: 0; }
+.ticket .quiet-field { margin: 0; gap: 0.35rem; }
+.ticket .quiet { gap: 0.6rem; }
+.ticket .quiet button { min-height: 3rem; }
+.ticket .error:empty { display: none; }
+.ticket .day-panel { margin: 0; }
+.tables-zone .new-table.open { margin: 0.2rem 0 0.4rem; }
+.catalog-side .flash { margin: 0.4rem 0 0; }

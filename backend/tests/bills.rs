@@ -1208,3 +1208,54 @@ async fn the_admin_reads_the_detail_of_a_waiter_table() {
     let (status, _) = call(&app, "GET", &format!("/api/v1/bills/{missing}"), Some(&admin), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn each_order_is_marked_for_here_or_to_go_and_can_change_while_open() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let other = waiter(&app, &admin, &company, &branch, "otro").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+
+    let (opened, here) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 1"}))).await;
+    assert_eq!(opened, StatusCode::CREATED, "{here}");
+    assert_eq!(here["service"], "dine_in");
+    let (opened, to_go) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Juan", "service": "takeaway"}))).await;
+    assert_eq!(opened, StatusCode::CREATED, "{to_go}");
+    assert_eq!(to_go["service"], "takeaway");
+    let (bad, error) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 9", "service": "delivery"}))).await;
+    assert_eq!(bad, StatusCode::BAD_REQUEST, "{error}");
+    assert_eq!(code(&error), Some("INVALID_SERVICE"));
+    let (_, open) = call(&app, "GET", "/api/v1/bills/open", Some(&waiter), None).await;
+    assert_eq!(open.as_array().unwrap().len(), 2);
+    assert_eq!(open[0]["service"], "dine_in");
+    assert_eq!(open[1]["service"], "takeaway");
+
+    let id = here["id"].as_str().unwrap().to_string();
+    let service = format!("/api/v1/bills/{id}/service");
+    let (hidden, _) = call(&app, "POST", &service, Some(&other), Some(json!({"service": "takeaway"}))).await;
+    assert_eq!(hidden, StatusCode::NOT_FOUND);
+    let (bad, error) = call(&app, "POST", &service, Some(&waiter), Some(json!({"service": "x"}))).await;
+    assert_eq!(bad, StatusCode::BAD_REQUEST, "{error}");
+    let (changed, body) = call(&app, "POST", &service, Some(&waiter), Some(json!({"service": "takeaway"}))).await;
+    assert_eq!(changed, StatusCode::OK, "{body}");
+    assert_eq!(body["service"], "takeaway");
+    let (_, bill) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&waiter), None).await;
+    assert_eq!(bill["service"], "takeaway");
+
+    let _ = call(&app, "POST", &format!("/api/v1/bills/{id}/lines"), Some(&waiter), Some(json!({"product_id": burger, "quantity": 1}))).await;
+    let (closed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(closed, StatusCode::OK);
+    let (late, error) = call(&app, "POST", &service, Some(&waiter), Some(json!({"service": "dine_in"}))).await;
+    assert_eq!(late, StatusCode::CONFLICT, "{error}");
+    assert_eq!(code(&error), Some("BILL_CLOSED"));
+
+    let (_, day) = call(&app, "GET", &format!("/api/v1/branches/{branch}/day"), Some(&admin), None).await;
+    let entry = day["bills"].as_array().unwrap().iter().find(|bill| bill["id"] == id.as_str()).unwrap().clone();
+    assert_eq!(entry["service"], "takeaway");
+    let (_, events) = call(&app, "GET", &format!("/api/v1/branches/{branch}/events?waiter=garzon"), Some(&admin), None).await;
+    assert!(events.as_array().unwrap().iter().any(|event| event["action"] == "bill.service" && event["detail"] == "Para llevar"));
+}
