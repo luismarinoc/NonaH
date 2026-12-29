@@ -1138,20 +1138,47 @@ async function floor() {
     const openTotal = openTables.reduce((sum, item) => sum + (item.total || 0), 0);
     const stats = node("div", "day-stats");
     const closedStat = node("div", "day-stat");
-    closedStat.append(node("span", "kpi-label", "Cerradas hoy"), node("strong", "", money(report.total)), node("small", "", report.bill_count + (report.bill_count === 1 ? " mesa" : " mesas")));
+    closedStat.append(node("span", "kpi-label", "Vendido hoy en el local"), node("strong", "", money(report.total)), node("small", "", report.bill_count + (report.bill_count === 1 ? " mesa" : " mesas")));
     const openStat = node("div", "day-stat");
-    openStat.append(node("span", "kpi-label", "Abiertas"), node("strong", "", money(openTotal)), node("small", "", openTables.length + (openTables.length === 1 ? " mesa" : " mesas")));
+    openStat.append(node("span", "kpi-label", "Tus mesas abiertas"), node("strong", "", money(openTotal)), node("small", "", openTables.length + (openTables.length === 1 ? " mesa" : " mesas")));
     stats.append(closedStat, openStat);
     day.append(stats);
 
-    day.append(node("h3", "day-title", "Mesas cerradas"));
+    day.append(node("h3", "day-title", "Tus mesas cerradas"));
     if (closed.length === 0) day.append(node("p", "empty", "Todavía no cerraste mesas hoy."));
     for (const item of closed) {
       const row = node("article", "day-bill");
       const top = node("div", "day-bill-top");
       top.append(node("strong", "", item.table_label || "Mesa"), node("span", "price", money(item.total)));
       const meta = node("small", "", "cerró " + (item.closed_at || "") + " · " + item.items + (item.items === 1 ? " producto" : " productos"));
-      row.append(top, meta);
+      const detail = node("div", "now-detail");
+      const toggle = node("button", "now-toggle", "Ver lo pedido");
+      toggle.type = "button";
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.onclick = async () => {
+        if (detail.childElementCount) {
+          detail.replaceChildren();
+          toggle.textContent = "Ver lo pedido";
+          toggle.setAttribute("aria-expanded", "false");
+          return;
+        }
+        try {
+          const full = await api("GET", "/api/v1/bills/" + item.id);
+          detail.replaceChildren();
+          for (const line of full.lines || []) {
+            const entry = node("div", "now-line");
+            const what = node("span", "", line.quantity + " × " + line.name);
+            if (line.note) what.append(node("small", "now-note", line.note));
+            entry.append(what, node("span", "price", money(line.quantity * line.unit_amount)));
+            detail.append(entry);
+          }
+          toggle.textContent = "Ocultar";
+          toggle.setAttribute("aria-expanded", "true");
+        } catch (error) {
+          detail.replaceChildren(node("p", "modal-error", error.message));
+        }
+      };
+      row.append(top, meta, toggle, detail);
       const actions = node("div", "day-actions");
       if (item.operation_number) {
         actions.append(node("span", "now-op", "Op. " + item.operation_number));
@@ -1211,7 +1238,7 @@ async function floor() {
       day.append(row);
     }
 
-    day.append(node("h3", "day-title", "Productos vendidos"));
+    day.append(node("h3", "day-title", "Productos vendidos en el local"));
     const sold = [...(report.lines || [])].sort((left, right) => right.quantity - left.quantity || left.name.localeCompare(right.name));
     if (sold.length === 0) day.append(node("p", "empty", "Todavía no hay ventas cerradas."));
     for (const line of sold) {
