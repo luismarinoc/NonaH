@@ -228,7 +228,7 @@ function setupScreen() {
     state.companyId = item.company.id;
     state.companyName = item.company.name;
     state.places = item.branches.map((branch) => ({ company: item.company, branch }));
-    screen(item.company.name, `<section class="summary" id="summary" aria-live="polite"><p class="empty">Cargando el resumen de hoy…</p></section><h2>Sucursales</h2><div class="stack" id="branches"></div>`, {
+    screen(item.company.name, `<section class="summary" id="summary" aria-live="polite"><p class="empty">Cargando el resumen de hoy…</p></section><h2>Sucursales</h2><div class="stack" id="branches"></div><h2>Usuarios</h2><div class="stack" id="people-entry"></div>`, {
       eyebrow: "Inicio",
       panelClass: "selling",
       back: state.companies.length > 1 ? companiesHome : async () => {
@@ -249,6 +249,11 @@ function setupScreen() {
     create.textContent = "Nueva sucursal";
     create.onclick = () => newBranch(item.company);
     list.append(create);
+    const people = document.createElement("button");
+    people.type = "button";
+    people.textContent = "Usuarios y sucursales asignadas";
+    people.onclick = () => usersScreen(item);
+    document.querySelector("#people-entry").append(people);
     renderSummary(item);
   }
 
@@ -716,6 +721,149 @@ function setupScreen() {
         section.append(row);
       }
       box.append(section);
+    }
+  }
+
+  const ROLE_LABELS = { waiter: "Garzón", kitchen: "Cocina", supervisor: "Supervisor", cashier: "Caja", company_admin: "Administrador", auditor: "Auditor" };
+  const ASSIGNABLE_ROLES = ["waiter", "kitchen", "supervisor"];
+
+  // People apart from branches: every company user with the branches and
+  // roles assigned to them. Assign or remove a branch per user.
+  async function usersScreen(item) {
+    screen("Usuarios", `
+      <div class="users-admin">
+        <section class="users-list" id="people" aria-label="Usuarios de la empresa"></section>
+        <form id="new-person" class="sheet" autocomplete="off">
+          <h2>Nuevo usuario</h2>
+          <label>Usuario<input name="username" required></label>
+          <label>Contraseña temporal<input name="password" type="password" minlength="12" required placeholder="Mínimo 12 caracteres"></label>
+          <label>Sucursal<select name="branch_id" id="person-branch" required></select></label>
+          <label>Rol<select name="role" id="person-role"></select></label>
+          <div class="sheet-actions"><button class="primary" type="submit">Crear usuario</button></div>
+          <p class="hint">Al entrar por primera vez le va a pedir cambiar la contraseña.</p>
+        </form>
+      </div>
+      <p class="error"></p>`, {
+      panelClass: "selling",
+      back: () => companyHome(item),
+      backLabel: "Volver",
+      home: goHome,
+      homeLabel: "Inicio",
+      eyebrow: item.company.name,
+    });
+    const roleOptions = (select) => {
+      for (const role of ASSIGNABLE_ROLES) {
+        const option = document.createElement("option");
+        option.value = role;
+        option.textContent = ROLE_LABELS[role];
+        select.append(option);
+      }
+    };
+    const branchSelect = document.querySelector("#person-branch");
+    for (const branch of item.branches) {
+      const option = document.createElement("option");
+      option.value = branch.id;
+      option.textContent = branch.name;
+      branchSelect.append(option);
+    }
+    roleOptions(document.querySelector("#person-role"));
+    document.querySelector("#new-person").onsubmit = async (event) => {
+      event.preventDefault();
+      const form = new FormData(event.target);
+      try {
+        const user = await api("POST", "/api/v1/users", { username: form.get("username"), temporary_password: form.get("password") });
+        await api("POST", "/api/v1/memberships", { user_id: user.id, company_id: item.company.id, role: "member" });
+        await api("POST", "/api/v1/assignments", { user_id: user.id, branch_id: form.get("branch_id"), role: form.get("role") });
+        event.target.reset();
+        showError({ message: "" });
+        await loadPeople(item, roleOptions);
+      } catch (error) {
+        showError(error);
+      }
+    };
+    await loadPeople(item, roleOptions);
+  }
+
+  async function loadPeople(item, roleOptions) {
+    const box = document.querySelector("#people");
+    if (!box) return;
+    let people;
+    try {
+      people = await api("GET", "/api/v1/companies/" + item.company.id + "/users");
+    } catch (error) {
+      showError(error);
+      return;
+    }
+    box.replaceChildren();
+    const el = (tag, className, text) => {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    if (people.length === 0) box.append(el("p", "empty", "Todavía no hay usuarios en la empresa."));
+    for (const person of people) {
+      const tile = el("article", "person");
+      const head = el("div", "person-head");
+      head.append(el("strong", "", person.username));
+      if (person.membership === "company_admin") head.append(el("span", "service-tag", "Administrador"));
+      tile.append(head);
+      const chips = el("div", "person-branches");
+      if ((person.assignments || []).length === 0) chips.append(el("span", "empty", "Sin sucursal asignada: no puede vender."));
+      for (const assignment of person.assignments || []) {
+        const chip = el("span", "assignment");
+        chip.append(el("span", "", assignment.branch_name + " · " + (ROLE_LABELS[assignment.role] || assignment.role)));
+        const drop = el("button", "drop", "×");
+        drop.type = "button";
+        drop.setAttribute("aria-label", "Quitar " + assignment.branch_name + " a " + person.username);
+        let armed = false;
+        drop.onclick = async () => {
+          if (!armed) {
+            armed = true;
+            drop.textContent = "¿Quitar?";
+            drop.classList.add("armed");
+            return;
+          }
+          try {
+            await api("POST", "/api/v1/assignments/" + assignment.id + "/revoke", {});
+            await loadPeople(item, roleOptions);
+          } catch (error) {
+            showError(error);
+          }
+        };
+        chip.append(drop);
+        chips.append(chip);
+      }
+      tile.append(chips);
+      const assigned = new Set((person.assignments || []).map((assignment) => assignment.branch_id));
+      const free = item.branches.filter((branch) => !assigned.has(branch.id));
+      if (free.length) {
+        const assign = el("form", "assign-row");
+        const branch = el("select");
+        branch.setAttribute("aria-label", "Sucursal para " + person.username);
+        for (const option of free) {
+          const choice = el("option", "", option.name);
+          choice.value = option.id;
+          branch.append(choice);
+        }
+        const role = el("select");
+        role.setAttribute("aria-label", "Rol en esa sucursal");
+        roleOptions(role);
+        const add = el("button", "", "Asignar sucursal");
+        add.type = "submit";
+        assign.append(branch, role, add);
+        assign.onsubmit = async (event) => {
+          event.preventDefault();
+          try {
+            await api("POST", "/api/v1/assignments", { user_id: person.id, branch_id: branch.value, role: role.value });
+            await loadPeople(item, roleOptions);
+          } catch (error) {
+            showError(error);
+          }
+        };
+        tile.append(assign);
+      }
+      box.append(tile);
     }
   }
 

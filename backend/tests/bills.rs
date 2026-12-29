@@ -1805,3 +1805,79 @@ async fn the_admin_reads_the_sales_of_today_yesterday_or_any_day() {
         assert_eq!(code(&error), Some("INVALID_DATE"));
     }
 }
+
+#[tokio::test]
+async fn the_admin_lists_company_users_with_their_branches_and_reassigns_them() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let other_company = company(&app, &admin, "E02").await;
+    let company = company(&app, &admin, "E01").await;
+    let south = branch(&app, &admin, &company, "S02").await;
+    let foreign = branch(&app, &admin, &other_company, "S09").await;
+    let north = branch(&app, &admin, &company, "S01").await;
+    let _stranger = waiter(&app, &admin, &other_company, &foreign, "ajeno").await;
+    let ana = waiter(&app, &admin, &company, &north, "ana").await;
+    let _beto = waiter(&app, &admin, &company, &north, "beto").await;
+    let users = format!("/api/v1/companies/{company}/users");
+
+    let (denied, _) = call(&app, "GET", &users, Some(&ana), None).await;
+    assert_eq!(denied, StatusCode::FORBIDDEN);
+    let (status, list) = call(&app, "GET", &users, Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let names: Vec<&str> = list.as_array().unwrap().iter().map(|user| user["username"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["ana", "beto"]);
+    let ana_row = list[0].clone();
+    let ana_id = ana_row["id"].as_str().unwrap().to_string();
+    assert_eq!(ana_row["assignments"].as_array().unwrap().len(), 1);
+    assert_eq!(ana_row["assignments"][0]["branch_id"], north.as_str());
+    assert_eq!(ana_row["assignments"][0]["branch_name"], "S01");
+    assert_eq!(ana_row["assignments"][0]["role"], "waiter");
+
+    let (assigned, body) = call(
+        &app,
+        "POST",
+        "/api/v1/assignments",
+        Some(&admin),
+        Some(json!({"user_id": ana_id, "branch_id": south, "role": "kitchen"})),
+    )
+    .await;
+    assert_eq!(assigned, StatusCode::CREATED, "{body}");
+    let (_, list) = call(&app, "GET", &users, Some(&admin), None).await;
+    let rows = list[0]["assignments"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 2, "{list}");
+    let first = rows.iter().find(|row| row["branch_id"] == north.as_str()).unwrap();
+    let assignment = first["id"].as_str().unwrap().to_string();
+
+    let (revoked, body) = call(&app, "POST", &format!("/api/v1/assignments/{assignment}/revoke"), Some(&admin), Some(json!({}))).await;
+    assert!(revoked.is_success(), "{body}");
+    let (_, list) = call(&app, "GET", &users, Some(&admin), None).await;
+    let rows = list[0]["assignments"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{list}");
+    assert_eq!(rows[0]["branch_id"], south.as_str());
+    assert_eq!(rows[0]["role"], "kitchen");
+
+    let (again, body) = call(
+        &app,
+        "POST",
+        "/api/v1/assignments",
+        Some(&admin),
+        Some(json!({"user_id": ana_id, "branch_id": north, "role": "supervisor"})),
+    )
+    .await;
+    assert_eq!(again, StatusCode::CREATED, "{body}");
+    let (_, list) = call(&app, "GET", &users, Some(&admin), None).await;
+    let rows = list[0]["assignments"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{list}");
+    let back = rows.iter().find(|row| row["branch_id"] == north.as_str()).unwrap();
+    assert_eq!(back["role"], "supervisor");
+    let (duplicate, error) = call(
+        &app,
+        "POST",
+        "/api/v1/assignments",
+        Some(&admin),
+        Some(json!({"user_id": ana_id, "branch_id": north, "role": "waiter"})),
+    )
+    .await;
+    assert_eq!(duplicate, StatusCode::CONFLICT, "{error}");
+}

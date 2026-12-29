@@ -90,6 +90,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/companies/{id}", get(get_company))
         .route("/api/v1/companies/{id}/branches", post(create_branch).get(list_branches))
         .route("/api/v1/companies/{id}/summary", get(company_summary))
+        .route("/api/v1/companies/{id}/users", get(company_users))
         .route("/api/v1/branches/{id}/day", get(branch_day))
         .route("/api/v1/branches/{id}/events", get(branch_events))
         .route("/api/v1/branches/{id}/products", get(branch_products))
@@ -877,6 +878,60 @@ async fn branch_staff(
     .into_response()
 }
 
+/// Every active member of a company with the branches and roles assigned to
+/// them, so the admin manages people apart from branches.
+async fn company_users(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(company_id): Path<Uuid>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await {
+        return forbidden();
+    }
+    let users = sqlx::query_as::<_, (Uuid, String, String)>(
+        "SELECT u.id, u.username, cm.role
+         FROM company_memberships cm
+         JOIN users u ON u.id = cm.user_id
+         WHERE cm.company_id = $1 AND cm.status = 'active' AND u.status = 'active'
+         ORDER BY u.username",
+    )
+    .bind(company_id)
+    .fetch_all(&state.pool)
+    .await;
+    let assignments = sqlx::query_as::<_, (Uuid, Uuid, Uuid, String, String)>(
+        "SELECT ub.id, ub.user_id, ub.branch_id, br.name, ub.role
+         FROM user_branches ub
+         JOIN branches br ON br.id = ub.branch_id
+         WHERE ub.company_id = $1 AND ub.status = 'active' AND br.status = 'active'
+         ORDER BY br.name, ub.role",
+    )
+    .bind(company_id)
+    .fetch_all(&state.pool)
+    .await;
+    let (Ok(users), Ok(assignments)) = (users, assignments) else {
+        return internal();
+    };
+    Json(json!(users.iter().map(|(id, username, membership)| json!({
+        "id": id,
+        "username": username,
+        "membership": membership,
+        "assignments": assignments
+            .iter()
+            .filter(|(_, user_id, _, _, _)| user_id == id)
+            .map(|(assignment_id, _, branch_id, branch_name, role)| json!({
+                "id": assignment_id,
+                "branch_id": branch_id,
+                "branch_name": branch_name,
+                "role": role
+            }))
+            .collect::<Vec<_>>()
+    })).collect::<Vec<_>>()))
+    .into_response()
+}
+
 async fn find_user(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -980,22 +1035,27 @@ async fn create_assignment(
     if !member {
         return error_response(StatusCode::CONFLICT, "MEMBERSHIP_REQUIRED", "User is not a member");
     }
-    let id = Uuid::new_v4();
-    let inserted = sqlx::query(
+    // One row per user and branch: a revoked assignment comes back to life
+    // with the new role; an active one is a duplicate.
+    let inserted = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO user_branches (id, user_id, company_id, branch_id, role)
-         VALUES ($1, $2, $3, $4, $5)",
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_id, branch_id) DO UPDATE
+             SET role = EXCLUDED.role, status = 'active'
+             WHERE user_branches.status = 'revoked'
+         RETURNING id",
     )
-    .bind(id)
+    .bind(Uuid::new_v4())
     .bind(body.user_id)
     .bind(company_id)
     .bind(body.branch_id)
     .bind(&body.role)
-    .execute(&state.pool)
+    .fetch_optional(&state.pool)
     .await;
-    if inserted.is_err() {
-        return error_response(StatusCode::CONFLICT, "CONFLICT", "Assignment was not created");
+    match inserted {
+        Ok(Some(id)) => created(json!({ "id": id })),
+        _ => error_response(StatusCode::CONFLICT, "CONFLICT", "Assignment was not created"),
     }
-    created(json!({ "id": id }))
 }
 
 #[derive(Deserialize)]
