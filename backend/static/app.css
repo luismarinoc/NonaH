@@ -913,3 +913,5 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   font-weight: 600;
   box-shadow: none;
 }
+.assign-row[hidden] { display: none; }
+.assign-row input { min-height: 2.6rem; width: 100%; }

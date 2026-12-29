@@ -106,6 +106,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/products/{id}", post(update_product))
         .route("/api/v1/users", post(create_user).get(find_user))
         .route("/api/v1/users/{id}/disable", post(disable_user))
+        .route("/api/v1/users/{id}/password", post(reset_password))
         .route("/api/v1/branches/{id}/staff", get(branch_staff))
         .route("/api/v1/memberships", post(create_membership))
         .route("/api/v1/memberships/revoke", post(revoke_membership))
@@ -242,17 +243,24 @@ async fn login(State(state): State<AppState>, Json(body): Json<LoginBody>) -> Re
     let token = new_token();
     let token_hash = token_hash(&state.config.session_secret, &token);
     let session_id = Uuid::new_v4();
+    // Only while the password just checked is still theirs: one replaced in the
+    // meantime must not leave a session behind.
     let inserted = sqlx::query(
         "INSERT INTO sessions (id, user_id, token_hash, expires_at)
-         VALUES ($1, $2, $3, now() + interval '12 hours')",
+         SELECT $1, id, $3, now() + interval '12 hours'
+         FROM users WHERE id = $2 AND password_hash = $4 AND status = 'active'
+         FOR SHARE",
     )
     .bind(session_id)
     .bind(user.id)
     .bind(&token_hash)
+    .bind(&user.password_hash)
     .execute(&state.pool)
     .await;
-    if inserted.is_err() {
-        return internal();
+    match inserted {
+        Ok(done) if done.rows_affected() == 1 => {}
+        Ok(_) => return credentials(),
+        Err(_) => return internal(),
     }
     let _ = sqlx::query("DELETE FROM login_attempts WHERE username = $1")
         .bind(&username)
@@ -1131,6 +1139,78 @@ async fn create_user(
 #[derive(Deserialize)]
 struct UserLookup {
     username: String,
+}
+
+#[derive(Deserialize)]
+struct PasswordReset {
+    temporary_password: String,
+}
+
+// For someone who forgot theirs: the administrator hands over a temporary
+// password, and the person picks their own on the way in.
+async fn reset_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(user_id): Path<Uuid>,
+    Json(body): Json<PasswordReset>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin || actor.user_id == user_id {
+        return forbidden();
+    }
+    if !password_acceptable(&body.temporary_password) {
+        return error_response(StatusCode::BAD_REQUEST, "PASSWORD_TOO_SHORT", "Password is too short");
+    }
+    let hash = hash_password(&body.temporary_password).expect("hash");
+    match replace_password(&state.pool, user_id, &hash).await {
+        Ok(true) => {}
+        Ok(false) => return not_found(),
+        Err(_) => return internal(),
+    }
+    let _ = audit(
+        &state.pool,
+        Some(actor.user_id),
+        None,
+        None,
+        "auth.password_reset",
+        Some("user"),
+        Some(user_id),
+        "ok",
+        None,
+        Uuid::new_v4(),
+    )
+    .await;
+    Json(json!({ "changed": true })).into_response()
+}
+
+// The new password, the closed sessions and the lifted lock go together: a
+// half-done reset would leave the old session alive or the person outside.
+async fn replace_password(pool: &PgPool, user_id: Uuid, hash: &str) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let username = sqlx::query_scalar::<_, String>(
+        "UPDATE users SET password_hash = $2, must_change_password = true
+         WHERE id = $1 AND status = 'active' AND is_platform_admin = false
+         RETURNING username",
+    )
+    .bind(user_id)
+    .bind(hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(username) = username else {
+        return Ok(false);
+    };
+    sqlx::query("UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM login_attempts WHERE username = $1")
+        .bind(&username)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 async fn disable_user(

@@ -92,6 +92,9 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
   Check: Personal lists name and role of the open branch, with no form or button; Cortar acceso, which lived only there, is in Usuarios and asks before cutting. This replaces the "creates people" part of S13.
 - S16. "El botón Nueva sucursal, necesito que diga Sucursal. Y ese botón es para la mantención de las sucursales, cambiar los nombres de las sucursales y crear adentro las sucursales." and "El botón Datos de la sucursal ya no lo quiero."
   Check: the start screen button reads Sucursal and opens a screen that renames and creates branches; the branch menu has no Datos de la sucursal; address, phone and time zone, edited only there, open from Más datos in the new screen; a rename keeps them.
+- S17. "en la sección de usuario, poder cambiar la clave del usuario por si se le olvidó al usuario la clave. Que el administrador solo pueda cambiar la clave."
+  Check: Cambiar clave in Usuarios sets a temporary password that the person replaces on entry; it closes their sessions and lifts the lock left by failed tries; anyone but the administrator gets 403 and a refusal changes nothing.
+- T20 [S17] parent — `POST /api/v1/users/{id}/password`, audited as `auth.password_reset`. RED: 404 on the route and the missing button.
 - T19 [S16] parent — RED: the old button and menu entry.
 - T18 [S15] parent — RED: Personal offering a form.
 - T17 [S14] parent — RED: the branch names repeated in `companyHome`.
@@ -102,3 +105,4 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
 
 - L14. Independent verification of T9 found that lowering a line the cook had marked ready still wrote an ANULADO. Decision: the rule of L7.3 applies to every withdrawal, only unfinished work is announced. `removed_sent_units_become_branch_scoped_dismissible_kitchen_notices` encoded the old behavior by marking the line ready first, so it changed. Correcting the note of a cooked line still announces it, because that dish has to be made again. Not a defect: a drink taken in two rounds is two rows, each with its own quantity on screen and in the server; the product total only applies to kitchen lines.
 - L13. Live check in the browser against a scratch database (2026-12-29): a drink-only table shows no send button; sent 2 plus two "+" gives 2 sent, 2 draft, $10.000; lowering to 1 drops the drafts first and leaves one ANULADO unit; the kitchen shows both rounds in columns and no drink. The send button is now hidden instead of dimmed (S6), commit f99c82f.
+- L15 (review of T20): a login that had already checked the old password could still open a session after the reset. `login` now inserts the session only while the checked hash is still current; `a_login_caught_by_a_password_change_does_not_get_in` failed first (200) and passes.

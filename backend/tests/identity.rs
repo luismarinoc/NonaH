@@ -554,6 +554,129 @@ async fn schema_has_no_card_data_and_two_staff_can_operate_one_branch() {
     assert_eq!(left_body["branch_id"], right_body["branch_id"]);
 }
 
+async fn try_login(app: &axum::Router, username: &str, password: &str) -> (StatusCode, Value) {
+    let (status, body, _) = call(
+        app,
+        "POST",
+        "/api/v1/auth/login",
+        None,
+        Some(json!({"username": username, "password": password})),
+    )
+    .await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn an_admin_gives_a_new_password_to_someone_who_forgot_theirs() {
+    let _guard = lock().lock().await;
+    let config = test_config();
+    let attempts = config.login_max_attempts;
+    let (app, _) = app(config).await;
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let staff = create_staff(&app, &admin, &company, &branch, "staff-a", "waiter").await;
+    let user = pedro_user_id(&app, &admin, "staff-a").await;
+    let path = format!("/api/v1/users/{user}/password");
+
+    // Forgetting it means failed tries, and those lock the door.
+    for _ in 0..attempts {
+        assert_eq!(try_login(&app, "staff-a", "not-the-password").await.0, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(try_login(&app, "staff-a", "changed-password-12").await.0, StatusCode::UNAUTHORIZED);
+
+    let (status, body, _) = call(&app, "POST", &path, Some(&admin), Some(json!({"temporary_password": "given-by-admin-12"}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"changed": true}));
+
+    // Whoever was inside is out, the old password is gone and the new one is temporary.
+    let (status, body, _) = call(&app, "GET", "/api/v1/me", Some(&staff), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&body), Some("SESSION_REVOKED"));
+    let (status, body) = try_login(&app, "staff-a", "given-by-admin-12").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["must_change_password"], true);
+    assert_eq!(try_login(&app, "staff-a", "changed-password-12").await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_login_caught_by_a_password_change_does_not_get_in() {
+    let _guard = lock().lock().await;
+    let (app, pool) = app(test_config()).await;
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    create_staff(&app, &admin, &company, &branch, "staff-a", "waiter").await;
+
+    // A reset that has replaced the password and is about to commit: the
+    // login still reads the old one, then has to wait to open its session.
+    let mut reset = pool.begin().await.unwrap();
+    sqlx::query("UPDATE users SET password_hash = 'replaced' WHERE username = 'staff-a'")
+        .execute(&mut *reset)
+        .await
+        .unwrap();
+    let entering = app.clone();
+    let entering = tokio::spawn(async move { try_login(&entering, "staff-a", "changed-password-12").await });
+    for _ in 0..400 {
+        let waiting = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO sessions%')",
+        )
+        .fetch_one(&mut *reset)
+        .await
+        .unwrap();
+        if waiting || entering.is_finished() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    reset.commit().await.unwrap();
+    let (status, body) = entering.await.unwrap();
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(code(&body), Some("INVALID_CREDENTIALS"));
+}
+
+#[tokio::test]
+async fn only_an_admin_resets_passwords_and_a_refusal_changes_nothing() {
+    let _guard = lock().lock().await;
+    let (app, _) = app(test_config()).await;
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let staff = create_staff(&app, &admin, &company, &branch, "staff-a", "waiter").await;
+    let boss = create_staff(&app, &admin, &company, &branch, "staff-b", "supervisor").await;
+    let user = pedro_user_id(&app, &admin, "staff-a").await;
+    let own = pedro_user_id(&app, &admin, "admin").await;
+    let path = format!("/api/v1/users/{user}/password");
+    let good = json!({"temporary_password": "given-by-admin-12"});
+
+    let (status, _, _) = call(&app, "POST", &path, None, Some(good.clone())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    for cookie in [&staff, &boss] {
+        let (status, _, _) = call(&app, "POST", &path, Some(cookie), Some(good.clone())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    let (status, body, _) = call(&app, "POST", &path, Some(&admin), Some(json!({"temporary_password": "short"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(code(&body), Some("PASSWORD_TOO_SHORT"));
+    // The administrator's own password asks for the current one, elsewhere.
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/users/{own}/password"), Some(&admin), Some(good.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/users/{}/password", uuid::Uuid::new_v4()), Some(&admin), Some(good.clone())).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, _, _) = call(&app, "GET", "/api/v1/me", Some(&staff), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(try_login(&app, "staff-a", "changed-password-12").await.0, StatusCode::OK);
+
+    // Someone whose access was cut does not come back through a new password.
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/users/{user}/disable"), Some(&admin), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&app, "POST", &path, Some(&admin), Some(good)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(try_login(&app, "staff-a", "given-by-admin-12").await.0, StatusCode::UNAUTHORIZED);
+}
+
 async fn login(app: &axum::Router, username: &str, password: &str) -> String {
     let (status, _, cookie) = call(
         app,

@@ -1132,3 +1132,13 @@ fn branches_are_renamed_and_created_in_their_own_maintenance_screen() {
     assert!(script.contains("const branchCode = (name) => [...name].slice(0, 20).join(\"\").trim();"));
     assert!(!script.contains("code: name,\n          name,\n          timezone"));
 }
+
+#[test]
+fn the_users_screen_gives_a_new_password() {
+    let script = include_str!("../static/app.js");
+    let start = script.find("async function loadPeople(").unwrap();
+    let people = &script[start..start + script[start..].find("async function staffScreen(").unwrap()];
+    assert!(people.contains("\"Cambiar clave\""));
+    assert!(people.contains("\"/api/v1/users/\" + person.id + \"/password\", { temporary_password: secret.value }"));
+    assert!(people.contains("secret.minLength = 12;"));
+}

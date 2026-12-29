@@ -63,6 +63,7 @@ async function api(method, path, body) {
       "Ask an administrator to reopen this bill": "Pasaron más de 10 minutos. Pedile al administrador que la reabra.",
       "That number is not stored": "Ese número no se guarda. Escribí solo el número de operación de la máquina.",
       "This bill already has an operation number": "Esta mesa ya tiene número de operación.",
+      "Password is too short": "La clave es muy corta: usá al menos 12 caracteres.",
       "Write the operation number": "Escribí el número de operación.",
       "That operation number is already used by another table": "Ese número de operación ya está usado en otra mesa. Revisalo en el comprobante.",
     };
@@ -1061,6 +1062,40 @@ function setupScreen() {
         };
         tile.append(assign);
       }
+      const change = el("button", "back", "Cambiar clave");
+      change.type = "button";
+      change.setAttribute("aria-label", "Cambiar clave de " + person.username);
+      const reset = el("form", "assign-row");
+      reset.hidden = true;
+      reset.autocomplete = "off";
+      // Shown as it is typed: the administrator has to tell it to the person.
+      const secret = el("input");
+      secret.type = "text";
+      secret.minLength = 12;
+      secret.required = true;
+      secret.autocomplete = "off";
+      secret.placeholder = "Clave nueva, mínimo 12 caracteres";
+      secret.setAttribute("aria-label", "Clave nueva para " + person.username);
+      const keep = el("button", "", "Guardar clave");
+      keep.type = "submit";
+      reset.append(secret, keep);
+      change.onclick = () => {
+        reset.hidden = !reset.hidden;
+        secret.value = "";
+        if (!reset.hidden) secret.focus();
+      };
+      reset.onsubmit = async (event) => {
+        event.preventDefault();
+        try {
+          await api("POST", "/api/v1/users/" + person.id + "/password", { temporary_password: secret.value });
+          secret.value = "";
+          reset.hidden = true;
+          showOk("Clave de " + person.username + " cambiada. Al entrar le va a pedir elegir una propia.");
+        } catch (error) {
+          showError(error);
+        }
+      };
+      tile.append(change, reset);
       // There is no way back from here, so the first tap only asks.
       const cut = el("button", "back", "Cortar acceso");
       cut.type = "button";
