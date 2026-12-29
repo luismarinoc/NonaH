@@ -63,7 +63,9 @@ async function api(method, path, body) {
       "Write the operation number": "Escribí el número de operación.",
       "That operation number is already used by another table": "Ese número de operación ya está usado en otra mesa. Revisalo en el comprobante.",
     };
-    const error = new Error(known[raw] || raw);
+    const error = new Error(data.error?.code === "LINE_ALREADY_SENT"
+      ? "Este producto ya fue a la cocina. Agregalo a la próxima ronda."
+      : known[raw] || raw);
     error.code = data.error?.code;
     if (error.code === "SESSION_REVOKED" && !path.startsWith("/api/v1/auth/")) {
       loginScreen("Tu sesión se cerró en este equipo, probablemente porque este usuario entró en otro. Entrá de nuevo.");
@@ -1570,6 +1572,7 @@ async function floor(options = {}) {
           <span class="kpi-label">Total a pagar</span>
           <strong id="total"></strong>
         </div>
+        <button class="primary" id="send" type="button" disabled>Enviar a cocina (0)</button>
         <button class="primary" id="close" type="button">Cerrar cuenta</button>
         <label class="quiet-field">Nota extra<input id="line-note" maxlength="80" autocomplete="off" placeholder="Opcional"></label>
         <div class="quiet">
@@ -1586,6 +1589,10 @@ async function floor(options = {}) {
         <p class="total" id="close-amount"></p>
         <label>Nº de operación (opcional)<input id="operation" inputmode="numeric" maxlength="20" autocomplete="off" placeholder="El de la máquina, si lo tenés"></label>
         <p class="modal-error" id="close-error"></p>
+        <div class="modal-actions" id="draft-actions" hidden>
+          <button class="primary" type="button" id="close-send">Enviar a cocina</button>
+          <button type="button" id="close-remove">Sacarlos de la cuenta</button>
+        </div>
         <div class="modal-actions">
           <button type="button" id="close-back">Volver</button>
           <button class="primary" type="button" id="close-ok">OK, cerrar</button>
@@ -1800,6 +1807,7 @@ async function floor(options = {}) {
       // for that line only, so the ticket stays short while nobody edits.
       const openHere = line.id === openLine;
       row.className = openHere ? "line open" : "line";
+      if (line.sent === false) row.classList.add("draft");
       row.onclick = () => {
         openLine = openHere ? null : line.id;
         renderBill();
@@ -1811,6 +1819,12 @@ async function floor(options = {}) {
       const title = document.createElement("strong");
       title.textContent = line.name + (line.ready ? " · listo" : "");
       body.append(title);
+      if (line.sent === false) {
+        const draft = document.createElement("small");
+        draft.className = "draft-label";
+        draft.textContent = "sin enviar";
+        body.append(draft);
+      }
       if (line.note) {
         const cuts = document.createElement("div");
         cuts.className = "cuts";
@@ -1904,6 +1918,11 @@ async function floor(options = {}) {
     document.querySelector(".catalog-side").classList.toggle("no-table", !open);
     ticketService.hidden = !open;
     if (open) paintService(ticketService, bill.service || "dine_in");
+    const draftCount = (bill.lines || []).filter((line) => line.sent === false)
+      .reduce((sum, line) => sum + line.quantity, 0);
+    const send = document.querySelector("#send");
+    send.textContent = "Enviar a cocina (" + draftCount + ")";
+    send.disabled = !open || draftCount === 0;
     document.querySelector("#close").disabled = !open;
     document.querySelector("#cancel").disabled = !open;
     if (open && (bill.lines || []).length === 0) {
@@ -2125,8 +2144,27 @@ async function floor(options = {}) {
     }
   }
   const closeModal = document.querySelector("#close-modal");
+  const draftActions = document.querySelector("#draft-actions");
+  async function sendDraft() {
+    const result = await api("POST", `/api/v1/bills/${bill.id}/send`);
+    bill = await api("GET", `/api/v1/bills/${bill.id}`);
+    renderBill();
+    showOk("La ronda " + result.round + " fue enviada a la cocina.");
+  }
+  document.querySelector("#send").onclick = async () => {
+    if (!hasTable()) return;
+    const send = document.querySelector("#send");
+    send.disabled = true;
+    try {
+      await sendDraft();
+    } catch (error) {
+      showError(error);
+      renderBill();
+    }
+  };
   function hideClose() {
     closeModal.classList.remove("open");
+    draftActions.hidden = true;
     document.querySelector("#close-error").textContent = "";
   }
   document.querySelector("#close").onclick = () => {
@@ -2135,6 +2173,7 @@ async function floor(options = {}) {
     document.querySelector("#close-title").textContent = "¿Cerrar " + (bill.table_label || "la mesa") + "?";
     document.querySelector("#close-amount").textContent = money(bill.total || 0);
     document.querySelector("#close-error").textContent = "";
+    draftActions.hidden = true;
     const operation = document.querySelector("#operation");
     operation.value = "";
     closeModal.classList.add("open");
@@ -2144,27 +2183,78 @@ async function floor(options = {}) {
   closeModal.onclick = (event) => {
     if (event.target === closeModal) hideClose();
   };
+  async function closeBill() {
+    const operation = document.querySelector("#operation").value.trim();
+    const closed = await api("POST", `/api/v1/bills/${bill.id}/close`, {
+      operation_number: operation || null,
+    });
+    const label = bill.table_label || "Mesa";
+    hideClose();
+    bill = { status: "none", lines: [], total: 0 };
+    renderBill();
+    const reference = closed.operation_number ? " · Op. " + closed.operation_number : " · sin Nº de operación";
+    flash("Cuenta cerrada · " + label + " · " + money(closed.total) + reference + ". Elegí la siguiente mesa.");
+    await renderOpen();
+  }
   document.querySelector("#close-ok").onclick = async () => {
     const ok = document.querySelector("#close-ok");
-    const operation = document.querySelector("#operation").value.trim();
     ok.disabled = true;
     try {
-      const closed = await api("POST", `/api/v1/bills/${bill.id}/close`, {
-        operation_number: operation || null,
-      });
-      const label = bill.table_label || "Mesa";
-      hideClose();
-      bill = { status: "none", lines: [], total: 0 };
-      renderBill();
-      const reference = closed.operation_number ? " · Op. " + closed.operation_number : " · sin Nº de operación";
-      flash("Cuenta cerrada · " + label + " · " + money(closed.total) + reference + ". Elegí la siguiente mesa.");
-      await renderOpen();
+      await closeBill();
     } catch (error) {
-      document.querySelector("#close-error").textContent = error.message;
+      if (error.code === "UNSENT_LINES") {
+        bill = await api("GET", `/api/v1/bills/${bill.id}`);
+        renderBill();
+        const count = (bill.lines || []).filter((line) => line.sent === false)
+          .reduce((sum, line) => sum + line.quantity, 0);
+        document.querySelector("#close-error").textContent = "Hay " + count + " productos que nunca llegaron a la cocina. Enviá o sacá esos productos antes de cerrar.";
+        draftActions.hidden = false;
+      } else {
+        document.querySelector("#close-error").textContent = error.message;
+      }
     } finally {
       ok.disabled = false;
     }
   };
+  async function resolveDraft(action) {
+    const send = document.querySelector("#close-send");
+    const remove = document.querySelector("#close-remove");
+    send.disabled = true;
+    remove.disabled = true;
+    try {
+      if (action === "send") {
+        await sendDraft();
+      } else {
+        bill = await api("GET", `/api/v1/bills/${bill.id}`);
+        for (const line of bill.lines || []) {
+          if (line.sent !== false) continue;
+          for (let unit = 0; unit < line.quantity; unit++) {
+            bill = await api("POST", `/api/v1/bills/${bill.id}/lines/remove`, {
+              product_id: line.product_id, note: line.note || "",
+            });
+          }
+        }
+        renderBill();
+        // Taking every draft out can leave the table with nothing on it. There
+        // is no sale to close then, so leave it open and say so instead of
+        // showing the empty-bill error from the API.
+        if (!(bill.lines || []).length) {
+          hideClose();
+          await renderOpen();
+          flash("La mesa quedó sin productos y sigue abierta. Si no la vas a usar, anulala.");
+          return;
+        }
+      }
+      await closeBill();
+    } catch (error) {
+      document.querySelector("#close-error").textContent = error.message;
+    } finally {
+      send.disabled = false;
+      remove.disabled = false;
+    }
+  }
+  document.querySelector("#close-send").onclick = () => resolveDraft("send");
+  document.querySelector("#close-remove").onclick = () => resolveDraft("remove");
   document.querySelector("#cancel").onclick = async () => {
     if (!bill.id || bill.status !== "open") return;
     try {

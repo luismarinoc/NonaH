@@ -826,6 +826,103 @@ async fn waiter_can_read_branch_catalog_and_current_bill() {
 }
 
 #[tokio::test]
+async fn served_waiter_ticket_marks_drafts_and_offers_a_counted_send_button() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (status, script) = text(&app, "/app.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(script.contains("line.sent === false"));
+    assert!(script.contains("sin enviar"));
+    assert!(script.contains("Enviar a cocina ("));
+    assert!(script.contains("/send`"));
+    assert!(script.contains("#send").then_some(()).is_some());
+    let (status, style) = text(&app, "/app.css").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(style.contains(".line.draft"));
+}
+
+#[test]
+fn blocked_close_offers_both_spanish_resolutions() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("UNSENT_LINES"));
+    assert!(script.contains("nunca llegaron a la cocina"));
+    assert!(script.contains("Enviar a cocina"));
+    assert!(script.contains("Sacarlos de la cuenta"));
+    assert!(script.contains("/lines/remove"));
+}
+
+#[tokio::test]
+async fn draft_closes_only_after_sending_or_removing_before_close() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (status, _, cookie) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username":"admin","password":"temporary-pass-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let admin = cookie.unwrap();
+    let (status, _, _) = call(&app, "POST", "/api/v1/auth/change-password", Some(&admin), Some(json!({"current_password":"temporary-pass-12","new_password":"a-new-password-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, company, _) = call(&app, "POST", "/api/v1/companies", Some(&admin), Some(json!({"code":"Sala","name":"Sala"}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let company_id = company["id"].as_str().unwrap();
+    let (status, branch, _) = call(&app, "POST", &format!("/api/v1/companies/{company_id}/branches"), Some(&admin), Some(json!({"code":"Uno","name":"Uno","timezone":"America/Santiago"}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let branch_id = branch["id"].as_str().unwrap();
+    let (status, product, _) = call(&app, "POST", &format!("/api/v1/companies/{company_id}/products"), Some(&admin), Some(json!({"name":"Completo"}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let product_id = product["id"].as_str().unwrap();
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/branches/{branch_id}/prices"), Some(&admin), Some(json!({"product_id":product_id,"amount":2500}))).await;
+    assert!(status.is_success());
+    let (status, user, _) = call(&app, "POST", "/api/v1/users", Some(&admin), Some(json!({"username":"garzon","temporary_password":"temporary-pass-12"}))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let user_id = user["id"].as_str().unwrap();
+    let (status, _, _) = call(&app, "POST", "/api/v1/memberships", Some(&admin), Some(json!({"user_id":user_id,"company_id":company_id,"role":"member"}))).await;
+    assert!(status.is_success());
+    let (status, _, _) = call(&app, "POST", "/api/v1/assignments", Some(&admin), Some(json!({"user_id":user_id,"branch_id":branch_id,"role":"waiter"}))).await;
+    assert!(status.is_success());
+    let (status, _, waiter) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username":"garzon","password":"temporary-pass-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let waiter = waiter.unwrap();
+    let (status, _, _) = call(&app, "POST", "/api/v1/auth/change-password", Some(&waiter), Some(json!({"current_password":"temporary-pass-12","new_password":"changed-password-12"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&app, "POST", "/api/v1/me/active-branch", Some(&waiter), Some(json!({"branch_id":branch_id}))).await;
+    assert_eq!(status, StatusCode::OK);
+    for (table, action, operation) in [("Mesa enviar", "send", "101"), ("Mesa sacar", "remove", "102")] {
+        let (status, opened, _) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label":table}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{opened}");
+        let id = opened["id"].as_str().unwrap();
+        if action == "remove" {
+            let (status, first, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/lines"), Some(&waiter), Some(json!({"product_id":product_id,"quantity":1,"note":""}))).await;
+            assert!(status.is_success(), "{first}");
+            let (status, sent, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/send"), Some(&waiter), None).await;
+            assert_eq!(status, StatusCode::OK, "{sent}");
+        }
+        let (status, added, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/lines"), Some(&waiter), Some(json!({"product_id":product_id,"quantity":2,"note":""}))).await;
+        assert!(status.is_success(), "{added}");
+        let (status, current, _) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&waiter), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(current["lines"].as_array().unwrap().iter().any(|line| line["sent"] == false));
+        let close = format!("/api/v1/bills/{id}/close");
+        let body = json!({"operation_number":operation});
+        let (status, rejected, _) = call(&app, "POST", &close, Some(&waiter), Some(body.clone())).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(rejected["error"]["code"], "UNSENT_LINES");
+        if action == "send" {
+            let (status, sent, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/send"), Some(&waiter), None).await;
+            assert_eq!(status, StatusCode::OK, "{sent}");
+            assert_eq!(sent["lines"], 1);
+        } else {
+            for _ in 0..2 {
+                let (status, removed, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/lines/remove"), Some(&waiter), Some(json!({"product_id":product_id,"note":""}))).await;
+                assert_eq!(status, StatusCode::OK, "{removed}");
+            }
+        }
+        let (status, closed, _) = call(&app, "POST", &close, Some(&waiter), Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{closed}");
+        assert_eq!(closed["status"], "closed");
+        assert_eq!(closed["operation_number"], operation);
+    }
+}
+
+#[tokio::test]
 async fn screens_ask_the_browser_to_revalidate_after_an_update() {
     let _guard = lock().lock().await;
     let app = app().await;
@@ -842,4 +939,20 @@ async fn screens_ask_the_browser_to_revalidate_after_an_update() {
             "{uri}"
         );
     }
+}
+
+/// Taking every draft out of a table that never sent anything leaves no sale to
+/// close. The screen says so and keeps the table open instead of showing the
+/// empty-bill error from the API.
+#[test]
+fn removing_every_draft_leaves_the_table_open_with_an_explanation() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("La mesa quedó sin productos y sigue abierta"));
+    let resolve = script
+        .split("async function resolveDraft")
+        .nth(1)
+        .expect("resolveDraft exists");
+    let guard = resolve.find("if (!(bill.lines || []).length)").expect("empty check");
+    let close = resolve.find("await closeBill()").expect("close call");
+    assert!(guard < close, "the empty table is handled before the close is attempted");
 }
