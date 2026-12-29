@@ -1,0 +1,34 @@
+# Comandas: the waiter decides when the kitchen sees the order
+
+Objective: products stop reaching the kitchen as the waiter taps them. A table always has a draft round; "Enviar a cocina" closes it and opens the next one. The kitchen only ever sees sent work.
+Branch: feature/waiter-bill
+Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (never two cargo test runs at once; they share `nonah_test`)
+
+## Specs
+
+- S1. "Yo abro la mesa siendo el garzón y empiezo a agregar productos. Pero tiene que haber un botón donde diga \"orden completada\" o algo así, porque a la primera que genere un producto le va a llegar al cocinero y estaría mal, porque a lo mejor la persona cambia de opinión, no he terminado de generar la orden."
+  Check: a line the waiter adds is a draft and never appears in `GET /api/v1/kitchen/lines`. It appears only after the waiter sends it.
+- S2. A second round is separate work, not more units of the first. Adding the same product after a send creates a new line in the new round; the kitchen sees only the new units.
+  Check: one unit cooked at 20:00 and one more added at 20:30 make the kitchen see `1 ×`, never `2 ×`.
+- S3. User decision (2026-12-29), on closing a table with draft lines: "Bloquear y ofrecer enviarlos o sacarlos".
+  Check: `POST /api/v1/bills/{id}/close` answers 409 `UNSENT_LINES` while a draft line exists, and the screen offers to send them or to remove them.
+- S4. User decision (2026-12-29), on removing a line that was already sent: "Avisar en la pantalla de cocina".
+  Check: the kitchen screen shows the removed line struck through as `ANULADO` until a cook dismisses it. The removal itself keeps working as today and the bill total never includes it.
+- S5. The delay clock measures what the kitchen is waiting for: it starts when the line is sent, not when the waiter typed it. This replaces the `bill_lines.created_at` rule of `odd/tasks/non-invasive-additions.md` S4.
+  Check: a line drafted 40 minutes ago and sent 2 minutes ago reports 2 minutes and is not late.
+
+## Tasks
+
+- T1 [S1, S2, S5] worker — model and API: migration with `round` and `sent_at`, merge only inside the draft round, `POST /api/v1/bills/{id}/send`, kitchen reads sent and not ready, `minutes_waiting` from `sent_at`. Commit: pending
+- T2 [S3, S4] worker — close guard with 409 `UNSENT_LINES`, void notices for removed sent lines, and the kitchen routes that read and dismiss them. Commit: pending
+- T3 [S1, S3] worker — waiter screen: draft lines marked as not sent, the "Enviar a cocina" button with its count, and the blocked close offering to send or remove. Commit: pending
+- T4 [S4, S5] worker — kitchen screen: lines grouped by table and round, waiting time from the send, and the ANULADO notice with its dismiss button. Commit: pending
+- T5 parent — independent verification: this changes line identity and the merge that the whole waiter flow depends on. Commit: n/a
+
+## Log
+
+- L1. User request (2026-12-29): "Vamos a entender la cocina de las órdenes. Explícamela." then "Sí, pero entiéndeme. Yo abro la mesa siendo el garzón y empiezo a agregar productos. Pero tiene que haber un botón donde diga \"orden completada\" o algo así, porque a la primera que genere un producto le va a llegar al cocinero y estaría mal, porque a lo mejor la persona cambia de opinión, no he terminado de generar la orden. Actúa como un experto y dime qué sería lo mejor."
+- L2. Defect found while explaining the current flow: `add_line` merges with `ON CONFLICT ... DO UPDATE SET quantity = quantity + EXCLUDED.quantity, ready = false`, so adding one unit to an already cooked line puts the whole quantity back in the kitchen queue. The kitchen reads `2 ×` and cooks two. The round model removes the case instead of patching it.
+- L3. The approved fix for the delay clock (keep the original timestamp on merge) is absorbed by S5: the clock starts at the send, so there is nothing left to patch in `bill_lines.created_at`.
+- L4. Rejected alternative: keeping one line per product with sent and pending counters. It spreads partial states across every screen; the round keeps each line in exactly one state.
+- L5. Risk item 3: this changes the unique key of `bill_lines` and the merge that every waiter action depends on. T5 is mandatory.
