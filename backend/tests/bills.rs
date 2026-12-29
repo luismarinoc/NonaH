@@ -235,12 +235,16 @@ async fn waiter(app: &axum::Router, admin: &str, company: &str, branch: &str, us
 }
 
 async fn product(app: &axum::Router, admin: &str, company: &str, branch: &str, name: &str, amount: i64) -> String {
+    product_in_category(app, admin, company, branch, name, amount, "Otros").await
+}
+
+async fn product_in_category(app: &axum::Router, admin: &str, company: &str, branch: &str, name: &str, amount: i64, category: &str) -> String {
     let (status, body) = call(
         app,
         "POST",
         &format!("/api/v1/companies/{company}/products"),
         Some(admin),
-        Some(json!({"name": name})),
+        Some(json!({"name": name, "category": category})),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -2694,7 +2698,7 @@ async fn sending_rounds_keeps_draft_merges_separate_and_audited() {
 }
 
 #[tokio::test]
-async fn sent_line_quantity_cannot_increase_but_can_decrease_or_remove() {
+async fn sent_line_quantity_can_decrease_or_remove() {
     let _guard = lock().lock().await;
     let app = app().await;
     let admin = admin(&app).await;
@@ -2709,13 +2713,6 @@ async fn sent_line_quantity_cannot_increase_but_can_decrease_or_remove() {
     let (status, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/send"), Some(&owner), None).await;
     assert_eq!(status, StatusCode::OK);
     let set = format!("/api/v1/bills/{id}/lines/{line}/quantity");
-    let (status, error) = call(&app, "POST", &set, Some(&owner), Some(json!({"quantity": 4}))).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{error}");
-    assert_eq!(code(&error), Some("LINE_ALREADY_SENT"));
-    assert_eq!(error["error"]["message"], "Add the product again to send it in the next round");
-    let (_, unchanged) = call(&app, "GET", &format!("/api/v1/bills/{id}"), Some(&owner), None).await;
-    assert_eq!(unchanged["lines"][0]["quantity"], 3);
-    assert_eq!(unchanged["total"], 300);
     let (status, lowered) = call(&app, "POST", &set, Some(&owner), Some(json!({"quantity": 2}))).await;
     assert_eq!(status, StatusCode::OK, "{lowered}");
     assert_eq!(lowered["lines"][0]["quantity"], 2);
@@ -2771,4 +2768,36 @@ async fn removing_a_unit_takes_it_from_the_draft_before_the_sent_round() {
     assert_eq!(lines[0]["sent"], json!(true));
     assert_eq!(lines[0]["round"], json!(1));
     assert_eq!(lines[0]["quantity"], json!(1));
+}
+
+#[tokio::test]
+async fn drinks_are_settled_on_add_and_close_without_a_send_and_count_in_the_day() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let drink = product_in_category(&app, &admin, &company, &branch, "Tea", 1500, "Bebidas").await;
+    let owner = waiter(&app, &admin, &company, &branch, "owner").await;
+    let id = open_with_line(&app, &owner, &drink, "Mesa 1").await;
+    let (status, current) = call(&app, "GET", "/api/v1/bills/current", Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK, "{current}");
+    assert_eq!(current["total"], 1500);
+    assert!(current["lines"].as_array().unwrap().iter().all(|line| line["sent"] == true));
+    let line = current["lines"][0]["id"].as_str().unwrap();
+    let (status, raised) = call(&app, "POST", &format!("/api/v1/bills/{id}/lines/{line}/quantity"), Some(&owner), Some(json!({"quantity": 3}))).await;
+    assert_eq!(status, StatusCode::OK, "{raised}");
+    assert_eq!(raised["total"], 4500);
+    assert_eq!(raised["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(raised["lines"][0]["quantity"], 3);
+    assert_eq!(raised["lines"][0]["round"], current["lines"][0]["round"]);
+    assert_eq!(raised["lines"][0]["sent"], true);
+    let (status, closed) = call(&app, "POST", &format!("/api/v1/bills/{id}/close"), Some(&owner), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{closed}");
+    assert_eq!(closed["total"], 4500);
+    let (status, day) = call(&app, "GET", "/api/v1/reports/day", Some(&owner), None).await;
+    assert_eq!(status, StatusCode::OK, "{day}");
+    assert_eq!(day["total"], 4500);
+    assert_eq!(day["bill_count"], 1);
+    assert!(day["lines"].as_array().unwrap().iter().any(|line| line["name"] == "Tea" && line["quantity"] == 3));
 }

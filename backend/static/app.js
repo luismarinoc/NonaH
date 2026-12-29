@@ -63,9 +63,7 @@ async function api(method, path, body) {
       "Write the operation number": "Escribí el número de operación.",
       "That operation number is already used by another table": "Ese número de operación ya está usado en otra mesa. Revisalo en el comprobante.",
     };
-    const error = new Error(data.error?.code === "LINE_ALREADY_SENT"
-      ? "Este producto ya fue a la cocina. Agregalo a la próxima ronda."
-      : known[raw] || raw);
+    const error = new Error(known[raw] || raw);
     error.code = data.error?.code;
     if (error.code === "SESSION_REVOKED" && !path.startsWith("/api/v1/auth/")) {
       loginScreen("Tu sesión se cerró en este equipo, probablemente porque este usuario entró en otro. Entrá de nuevo.");
