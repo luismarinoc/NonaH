@@ -70,8 +70,6 @@ li { background: var(--ink-950); border-color: var(--line); box-shadow: 0 1px 2p
 /* How long the kitchen has been waiting is the one number that decides what to
    cook next, so it stays the loudest thing in the card. */
 .waiting { display: block; font-size: 1.5rem; font-weight: 800; font-variant-numeric: tabular-nums; }
-.late { background: #7b1717; border: 4px solid #ffcf61; color: #fff; }
-.late .table { color: #ffcf61; }
 
 .comanda-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.3rem 0.8rem; padding-bottom: 0.5rem; border-bottom: 2px solid currentColor; }
 .comanda-heading .table { margin-right: auto; }
@@ -81,8 +79,9 @@ li { background: var(--ink-950); border-color: var(--line); box-shadow: 0 1px 2p
 .comanda-lines li { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.6rem; padding: 0.5rem 0; border: 0; border-radius: 0; border-bottom: 1px solid var(--line); background: transparent; box-shadow: none; }
 .comanda-lines li:last-child { border-bottom: 0; padding-bottom: 0; }
 .comanda-lines .item { flex: 1 1 11rem; }
-.late .comanda-lines li { border-color: #ffcf61; }
-.late button { background: #ffcf61; border-color: #ffcf61; color: #3a1111; }
+/* "Listo" is the cook's one action: filled, so it stands out by colour, not size. */
+.comanda-lines button { background: var(--ok-text); border-color: var(--ok-text); color: #fff; }
+.comanda-lines button:hover { background: #0f5535; }
 
 .void { border: 4px solid var(--danger); background: #fff0e9; }
 .void-label { display: inline-block; padding: 0.15rem 0.6rem; border-radius: 0.4rem; background: var(--danger); color: #fff; font-size: 1.05rem; font-weight: 800; letter-spacing: 0.08em; }

@@ -261,7 +261,6 @@ async function refresh() {
         group = document.createElement("li");
         group.className = "comanda";
         if (line.minutes_waiting >= 15) {
-          group.classList.add("late");
           lateCount++;
         }
         const table = document.createElement("span");

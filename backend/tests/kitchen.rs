@@ -575,8 +575,8 @@ fn kitchen_page_uses_safe_text_and_session_header() {
     let script = include_str!("../static/kitchen.js");
     let css = include_str!("../static/kitchen.css");
     assert!(script.contains("minutes_waiting"));
-    assert!(script.contains("late"));
-    assert!(css.contains(".late"));
+    // "Listo" is the one filled button on a comanda, so it stands out by colour.
+    assert!(css.contains(".comanda-lines button { background: var(--ok-text); border-color: var(--ok-text); color: #fff; }"));
     assert!(html.contains("/kitchen.js"));
     assert!(html.contains("/kitchen.css"));
     assert!(script.contains("/api/v1/auth/change-password"));
@@ -1127,4 +1127,16 @@ async fn a_new_table_is_suggested_the_first_free_name_in_the_whole_branch() {
     let (status, _, _) = call(&app, "GET", uri, Some(&admin), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let _ = cook;
+}
+
+#[test]
+fn every_comanda_keeps_the_same_look_however_long_it_waits() {
+    let script = include_str!("../static/kitchen.js");
+    let style = include_str!("../static/kitchen.css");
+    assert!(!script.contains("classList.add(\"late\")"));
+    assert!(!style.contains(".late"));
+    // The wait still reads on each comanda, and the heading still counts the slow ones.
+    assert!(script.contains("line.minutes_waiting + \" min\""));
+    assert!(script.contains("line.minutes_waiting >= 15"));
+    assert!(script.contains("comandas demoradas"));
 }
