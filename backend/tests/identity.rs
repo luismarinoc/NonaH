@@ -916,4 +916,14 @@ async fn a_supervisor_watches_the_branch_and_touches_nothing() {
         let (status, body, _) = call(&app, method, &path, Some(&boss), body).await;
         assert!(status.is_client_error(), "{path} was allowed: {body}");
     }
+    // Revoking the assignment takes the branch view away at once: the widened
+    // views must never outlive the role that granted them.
+    let assignment = assignment_id(&app, &admin, "boss", &branch).await;
+    let (status, revoked, _) = call(&app, "POST", &format!("/api/v1/assignments/{assignment}/revoke"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{revoked}");
+    for path in ["/api/v1/bills/open", "/api/v1/bills/today", "/api/v1/kitchen/lines", "/api/v1/kitchen/voids"] {
+        let (status, body, _) = call(&app, "GET", path, Some(&boss), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
+    }
+
 }
