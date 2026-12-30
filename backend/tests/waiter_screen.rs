@@ -1287,6 +1287,39 @@ fn the_sell_screen_puts_the_table_first_on_a_phone() {
     assert!(style.contains(".sell {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) 24rem;"));
 }
 
+/// D2 and D4. One ladder of corners instead of eight loose values, and empty
+/// screens that hold their place and say what to do next instead of printing
+/// the word "Ninguna" where data should be.
+#[test]
+fn the_corners_agree_and_an_empty_screen_says_what_to_do() {
+    let style = include_str!("../static/app.css");
+    let kitchen = include_str!("../static/kitchen.css");
+    for step in ["--round-sm: 0.5rem;", "--round-md: 0.9rem;", "--round-lg: 1.25rem;"] {
+        assert!(style.contains(step), "missing {step}");
+    }
+    // Only pills and the two partial bands may still name their own radius.
+    for sheet in [style, kitchen] {
+        for line in sheet.lines().filter(|line| line.contains("border-radius:")) {
+            let kept = line.contains("var(--round-")
+                || line.contains("999px")
+                || line.contains("border-radius: 0;")
+                || line.contains("0 0;");
+            assert!(kept, "a loose radius is left: {line}");
+        }
+    }
+    assert!(style.contains("li.empty, span.empty { padding: 0.3rem 0; border: 0; }"));
+
+    let script = include_str!("../static/app.js");
+    assert!(!script.contains("\"empty\", \"Ninguna\""), "the bare word is gone");
+    for hint in [
+        "Ninguna mesa abierta. Tocá Atender mesas para abrir una.",
+        "Todavía no se cerró ninguna cuenta hoy.",
+        "Ninguna mesa anulada hoy. Mejor así.",
+    ] {
+        assert!(script.contains(hint), "missing {hint}");
+    }
+}
+
 #[test]
 fn the_rename_button_always_answers() {
     let script = include_str!("../static/app.js");

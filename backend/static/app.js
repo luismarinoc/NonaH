@@ -102,6 +102,13 @@ function skeletons(box, count) {
   box.append(grid);
 }
 
+// An empty list says what it is waiting for, never just "Ninguna".
+function emptyHint(status) {
+  if (status === "open") return "Ninguna mesa abierta. Tocá Atender mesas para abrir una.";
+  if (status === "closed") return "Todavía no se cerró ninguna cuenta hoy.";
+  return "Ninguna mesa anulada hoy. Mejor así.";
+}
+
 function money(amount) {
   return new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP", maximumFractionDigits: 0 }).format(amount);
 }
@@ -462,7 +469,7 @@ function setupScreen() {
       if (branch) tile.onclick = () => localHome(item.company, branch);
       grid.append(tile);
     }
-    if ((data.branches || []).length === 0) grid.append(node("p", "empty", "Todavía no hay sucursales activas."));
+    if ((data.branches || []).length === 0) grid.append(node("p", "empty", "Todavía no hay sucursales activas. Creá una desde el botón Sucursal."));
     lead.append(grid);
   }
 
@@ -803,7 +810,7 @@ function setupScreen() {
     if (categories.length === 0) {
       const empty = document.createElement("p");
       empty.className = "empty";
-      empty.textContent = "Todavía no hay categorías.";
+      empty.textContent = "Todavía no hay categorías. Creá la primera con el campo de arriba.";
       box.append(empty);
     }
     const run = async (work) => {
@@ -1009,7 +1016,7 @@ function setupScreen() {
       if (text !== undefined) node.textContent = text;
       return node;
     };
-    if (people.length === 0) box.append(el("p", "empty", "Todavía no hay usuarios en la empresa."));
+    if (people.length === 0) box.append(el("p", "empty", "Todavía no hay usuarios. Creá el primero con el formulario de la derecha."));
     for (const person of people) {
       const tile = el("article", "person");
       const head = el("div", "person-head");
@@ -1563,7 +1570,7 @@ function setupScreen() {
       const head = el("div", "now-head");
       head.append(el("h2", "", title + " · " + list.length), el("span", "kpi-hint", hint));
       section.append(head);
-      if (list.length === 0) section.append(el("p", "empty", "Ninguna"));
+      if (list.length === 0) section.append(el("p", "empty", emptyHint(status)));
       const grid = el("div", "now-grid");
       for (const bill of list) {
         const tile = el("article", "now-tile " + status);

@@ -29,6 +29,12 @@
   --step-4: 1.9rem;
   --step-5: clamp(2.1rem, 3.4vw, 3rem);
 
+  /* Three corners for the whole app: a control, a card, a panel. Loose values
+     were drifting between 0.4 and 1.25 rem and the screens looked unsettled. */
+  --round-sm: 0.5rem;
+  --round-md: 0.9rem;
+  --round-lg: 1.25rem;
+
   --accent: #E93D0D;
   --accent-hover: #d13509;
   --accent-soft: rgb(233 61 13 / 0.12);
@@ -119,7 +125,7 @@ body {
 .panel {
   background: var(--ink-850);
   border: 1px solid var(--ink-750);
-  border-radius: 1.25rem;
+  border-radius: var(--round-lg);
   padding: 1.25rem;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
 }
@@ -151,7 +157,7 @@ input, select {
   width: 100%;
   min-height: 3.25rem;
   border: 1px solid var(--line-strong);
-  border-radius: 0.75rem;
+  border-radius: var(--round-md);
   background: var(--ink-800);
   color: inherit;
   font: inherit;
@@ -161,7 +167,7 @@ input, select {
 button {
   min-height: 3.25rem;
   border: 0;
-  border-radius: 0.75rem;
+  border-radius: var(--round-md);
   background: var(--ink-700);
   color: inherit;
   font: inherit;
@@ -227,7 +233,7 @@ button.back { min-height: 2.75rem; background: transparent; border: 1px solid va
   gap: 0.1rem;
   background: var(--ink-950);
   border: 1px solid var(--text);
-  border-radius: 0.8rem;
+  border-radius: var(--round-md);
   padding: 0.6rem 0.8rem;
   margin-bottom: 0.6rem;
 }
@@ -249,7 +255,7 @@ button:disabled { opacity: 0.4; }
   display: flex;
   background: var(--ink-850);
   border: 1px solid var(--accent);
-  border-radius: 0.9rem;
+  border-radius: var(--round-md);
   padding: 0.7rem;
 }
 .builder button.chip { min-height: 3.1rem; background: var(--ink-750); }
@@ -259,7 +265,7 @@ button:disabled { opacity: 0.4; }
   position: sticky;
   top: 0.4rem;
   background: var(--ink-850);
-  border-radius: 1rem;
+  border-radius: var(--round-md);
   padding: 0.85rem;
   border: 1px solid var(--line);
 }
@@ -269,7 +275,7 @@ button:disabled { opacity: 0.4; }
   display: grid;
   gap: 0.45rem;
   background: var(--ink-950);
-  border-radius: 0.75rem;
+  border-radius: var(--round-md);
   padding: 0.35rem 0.6rem;
   margin: 0 0 0.3rem;
   cursor: pointer;
@@ -299,7 +305,7 @@ button:disabled { opacity: 0.4; }
   min-width: 3.2rem;
   min-height: 2.6rem;
   padding: 0 0.5rem;
-  border-radius: 0.6rem;
+  border-radius: var(--round-sm);
   background: var(--ink-850);
   border: 1px solid var(--line-strong);
   font-size: 1.25rem;
@@ -353,7 +359,7 @@ button.less {
   gap: 0.2rem;
   background: var(--ink-950);
   border: 1px solid var(--line);
-  border-radius: 1rem;
+  border-radius: var(--round-md);
   padding: 0.9rem 1rem;
 }
 .kpi.good { border-color: var(--ok); }
@@ -369,7 +375,7 @@ button.less {
   display: grid;
   gap: 0.35rem;
   background: var(--ink-950);
-  border-radius: 0.9rem;
+  border-radius: var(--round-md);
   padding: 0.75rem 0.85rem;
   border-left: 5px solid var(--line-strong);
 }
@@ -390,7 +396,7 @@ button.less {
   gap: 0.6rem;
   align-items: baseline;
   background: var(--ink-950);
-  border-radius: 0.6rem;
+  border-radius: var(--round-sm);
   padding: 0.45rem 0.7rem;
   border-left: 4px solid var(--line-strong);
   font-size: 0.92rem;
@@ -423,7 +429,18 @@ button.less {
 .now-line span:first-child { display: grid; }
 .now-note { color: var(--accent-text); font-size: 0.78rem; }
 .now-ready { color: var(--ok-text); font-size: 0.78rem; }
-.empty { color: var(--muted); }
+/* An empty state holds its place and says what to do next, instead of being a
+   grey word floating where data should be. */
+.empty {
+  color: var(--muted);
+  padding: 0.9rem 1rem;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--round-md);
+  background: transparent;
+  font-size: var(--step-1);
+}
+/* Inside a list or a chip row it stays a plain line. */
+li.empty, span.empty { padding: 0.3rem 0; border: 0; }
 .row { display: flex; justify-content: space-between; gap: 1rem; margin: 0.35rem 0; align-items: center; }
 .total { font-size: 1.8rem; font-weight: 700; }
 
@@ -464,7 +481,7 @@ button.less {
 
 .catalog-side { display: grid; gap: 0.8rem; align-content: start; }
 .zone {
-  border-radius: 1rem;
+  border-radius: var(--round-md);
   padding: 0.75rem;
   border: 1px solid var(--ink-750);
 }
@@ -507,7 +524,7 @@ button.less {
   gap: 0.8rem;
   background: var(--ink-850);
   border: 1px solid var(--accent);
-  border-radius: 1.1rem;
+  border-radius: var(--round-lg);
   padding: 1.2rem;
 }
 .modal-box h2 { margin: 0; font-size: 1.35rem; text-transform: none; letter-spacing: 0; }
@@ -518,11 +535,11 @@ button.less {
 .day-panel:empty { display: none; }
 .day-panel { display: grid; gap: 0.5rem; margin-top: 0.8rem; border-top: 1px solid var(--line); padding-top: 0.8rem; }
 .day-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
-.day-stat { display: grid; gap: 0.1rem; background: var(--ink-950); border-radius: 0.75rem; padding: 0.6rem; }
+.day-stat { display: grid; gap: 0.1rem; background: var(--ink-950); border-radius: var(--round-md); padding: 0.6rem; }
 .day-stat strong { font-size: 1.3rem; }
 .day-stat small, .day-bill small { color: var(--muted); }
 .day-title { margin: 0.4rem 0 0; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--stone-200); }
-.day-bill { display: grid; gap: 0.3rem; background: var(--ink-950); border-radius: 0.75rem; padding: 0.6rem; }
+.day-bill { display: grid; gap: 0.3rem; background: var(--ink-950); border-radius: var(--round-md); padding: 0.6rem; }
 .day-bill-top { display: flex; justify-content: space-between; gap: 0.5rem; }
 .day-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
 .day-actions button { min-height: 2.6rem; font-size: 0.9rem; }
@@ -620,7 +637,7 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   margin: 0;
   padding: 1.4rem;
   border: 2px dashed var(--line-strong);
-  border-radius: 1rem;
+  border-radius: var(--round-md);
   text-align: center;
   color: var(--muted);
   font-weight: 600;
@@ -708,7 +725,7 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   padding: 0.3rem 0.45rem;
   border-left: 3px solid var(--line-strong);
   background: var(--ink-850);
-  border-radius: 0.4rem;
+  border-radius: var(--round-sm);
 }
 .history-at { color: var(--muted); font-variant-numeric: tabular-nums; }
 .history-detail { grid-column: 1 / -1; color: var(--stone-200); }
@@ -731,7 +748,7 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   align-items: center;
   gap: 0.8rem;
   background: var(--ink-950);
-  border-radius: 0.8rem;
+  border-radius: var(--round-md);
   padding: 0.6rem 0.8rem;
   box-shadow: 0 1px 2px rgb(20 41 80 / 0.08);
 }
@@ -750,21 +767,21 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   background: var(--ink-950);
   border: 1px solid var(--line);
   border-top: 3px solid var(--brand-indigo);
-  border-radius: 1rem;
+  border-radius: var(--round-md);
   padding: 1rem;
 }
 .sheet h2 { margin: 0; font-size: 1.15rem; color: var(--brand-indigo); }
 .sheet textarea {
   width: 100%;
   border: 1px solid var(--line-strong);
-  border-radius: 0.75rem;
+  border-radius: var(--round-md);
   background: var(--ink-800);
   color: inherit;
   font: inherit;
   padding: 0.6rem 0.9rem;
   resize: vertical;
 }
-.ingredients { border: 1px solid var(--line); border-radius: 0.8rem; padding: 0.6rem 0.75rem 0.75rem; margin: 0; display: grid; gap: 0.5rem; }
+.ingredients { border: 1px solid var(--line); border-radius: var(--round-md); padding: 0.6rem 0.75rem 0.75rem; margin: 0; display: grid; gap: 0.5rem; }
 .ingredients legend { padding: 0 0.3rem; font-weight: 600; }
 .ingredients .hint { margin: 0; font-size: 0.82rem; color: var(--muted); }
 .ingredient-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.5rem; }
@@ -775,7 +792,7 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   align-items: center;
   gap: 0.4rem;
   background: var(--ink-900);
-  border-radius: 0.6rem;
+  border-radius: var(--round-sm);
   padding: 0.3rem 0.4rem 0.3rem 0.7rem;
 }
 .ingredient .toggle { min-height: 2.3rem; padding: 0 0.7rem; font-size: 0.82rem; background: var(--ink-800); }
@@ -802,7 +819,7 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   background: var(--ink-950);
   border: 1px solid var(--line);
   border-top: 3px solid var(--brand-indigo);
-  border-radius: 1rem;
+  border-radius: var(--round-md);
   padding: 0.9rem 1rem;
   color: var(--brand-indigo);
   box-shadow: 0 1px 2px rgb(20 41 80 / 0.08);
@@ -847,7 +864,7 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 .split {
   display: grid;
   gap: 0.15rem;
-  border-radius: 1rem;
+  border-radius: var(--round-md);
   padding: 1rem 1.1rem;
   background: var(--ink-950);
   border: 1px solid var(--line);
@@ -862,7 +879,7 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 /* Users apart from branches */
 .users-admin { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(18rem, 1fr); gap: 1rem; align-items: start; }
 .users-list { display: grid; gap: 0.6rem; }
-.person { display: grid; gap: 0.5rem; background: var(--ink-950); border: 1px solid var(--line); border-radius: 0.9rem; padding: 0.8rem 0.9rem; box-shadow: 0 1px 2px rgb(20 41 80 / 0.08); }
+.person { display: grid; gap: 0.5rem; background: var(--ink-950); border: 1px solid var(--line); border-radius: var(--round-md); padding: 0.8rem 0.9rem; box-shadow: 0 1px 2px rgb(20 41 80 / 0.08); }
 .person-head { display: flex; align-items: center; gap: 0.5rem; }
 .person-head strong { font-size: 1.1rem; }
 .person-branches { display: flex; flex-wrap: wrap; gap: 0.4rem; }
@@ -944,7 +961,7 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 
 /* Food waiting at the kitchen: table, what to carry, and one button. It stays
    in view while the waiter scrolls the menu. */
-.pickup { position: sticky; top: 0.5rem; z-index: 5; margin-bottom: 0.8rem; padding: 0.7rem 0.9rem; border-radius: 1rem; background: var(--ok-text); color: #fff; }
+.pickup { position: sticky; top: 0.5rem; z-index: 5; margin-bottom: 0.8rem; padding: 0.7rem 0.9rem; border-radius: var(--round-md); background: var(--ok-text); color: #fff; }
 .pickup[hidden] { display: none; }
 .pickup h2 { margin: 0 0 0.3rem; color: #fff; font-size: 0.85rem; letter-spacing: 0.08em; text-transform: uppercase; }
 .pickup ul { display: grid; max-height: 40vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
@@ -975,7 +992,7 @@ button:active:not(:disabled) { transform: translateY(1px) scale(0.99); }
 /* Shapes to look at while a screen loads, instead of a blank page. */
 .skeleton {
   min-height: 7.5rem;
-  border-radius: 1rem;
+  border-radius: var(--round-md);
   background: linear-gradient(100deg, var(--ink-900) 30%, var(--ink-850) 50%, var(--ink-900) 70%);
   background-size: 300% 100%;
   animation: sweep 1.3s linear infinite;
