@@ -20,3 +20,7 @@ The role already exists in `STAFF_ROLES` and can be assigned, but grants nothing
 ## Log
 
 - L1. User, verbatim, choosing from the offered options: «Ver todo de su sucursal, sin tocar» — «Mesas, cocina y ventas del día de su sucursal. No toca carta, usuarios ni precios.»
+- S7. User, choosing from the offered options after the independent review raised it: «No: que vea solo lo suyo. El garzón ve sus propias ventas del día. Los totales de la sucursal quedan para supervisor y administrador.» `/api/v1/reports/day` was branch-wide for everyone, including a waiter; it now follows the same owner rule as the day's bills.
+- T4 [S7] parent — owner filter on `day_report`. RED first: the waiter read $2.500 they had not sold.
+- L2. Independent review of 0d81573 found no authorization leak caused by the change, and raised the day report as pre-existing. Its regression probe (a revoked supervisor loses the branch view at once) was added and is green.
+

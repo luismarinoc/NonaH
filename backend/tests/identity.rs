@@ -916,6 +916,21 @@ async fn a_supervisor_watches_the_branch_and_touches_nothing() {
         let (status, body, _) = call(&app, method, &path, Some(&boss), body).await;
         assert!(status.is_client_error(), "{path} was allowed: {body}");
     }
+    // The day report follows the same rule as the day's bills: a waiter reads
+    // their own sales, the supervisor reads the branch. Otherwise the figure
+    // the waiter is denied one line above is handed back as a total.
+    let (status, boss_day, _) = call(&app, "GET", "/api/v1/reports/day", Some(&boss), None).await;
+    assert_eq!(status, StatusCode::OK, "{boss_day}");
+    assert_eq!(boss_day["total"], 2500, "{boss_day}");
+    assert_eq!(boss_day["bill_count"], 1);
+    let (status, mine_day, _) = call(&app, "GET", "/api/v1/reports/day", Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{mine_day}");
+    assert_eq!(mine_day["total"], 0, "a waiter reads only their own sales: {mine_day}");
+    assert_eq!(mine_day["bill_count"], 0);
+    assert_eq!(mine_day["lines"].as_array().unwrap().len(), 0);
+    let (_, theirs_day, _) = call(&app, "GET", "/api/v1/reports/day", Some(&other), None).await;
+    assert_eq!(theirs_day["total"], 2500, "the waiter who closed it sees it: {theirs_day}");
+
     // Revoking the assignment takes the branch view away at once: the widened
     // views must never outlive the role that granted them.
     let assignment = assignment_id(&app, &admin, "boss", &branch).await;

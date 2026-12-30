@@ -3835,18 +3835,26 @@ async fn day_report(State(state): State<AppState>, headers: HeaderMap) -> Respon
     let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
         return revoked();
     };
+    // The day report follows the day's bills: a waiter reads their own sales,
+    // the branch supervisor reads the branch. A total is still sales data.
+    let only_owner = if has_branch_role(&state, actor.user_id, company_id, branch_id, "supervisor").await {
+        None
+    } else {
+        Some(actor.user_id)
+    };
     let rows = sqlx::query_as::<_, ReportLine>(
         "SELECT bl.name, sum(bl.quantity)::int AS quantity, sum(bl.quantity * bl.unit_amount)::bigint AS amount
          FROM bills b
          JOIN bill_lines bl ON bl.bill_id = b.id
          JOIN branches br ON br.id = b.branch_id
-         WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'closed'
+         WHERE b.company_id = $1 AND b.branch_id = $2 AND ($3::uuid IS NULL OR b.created_by = $3) AND b.status = 'closed'
            AND (b.closed_at AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date
          GROUP BY bl.name
          ORDER BY bl.name",
     )
     .bind(company_id)
     .bind(branch_id)
+    .bind(only_owner)
     .fetch_all(&state.pool)
     .await;
     let Ok(rows) = rows else {
@@ -3857,11 +3865,12 @@ async fn day_report(State(state): State<AppState>, headers: HeaderMap) -> Respon
         "SELECT count(*)
          FROM bills b
          JOIN branches br ON br.id = b.branch_id
-         WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'closed'
+         WHERE b.company_id = $1 AND b.branch_id = $2 AND ($3::uuid IS NULL OR b.created_by = $3) AND b.status = 'closed'
            AND (b.closed_at AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date",
     )
     .bind(company_id)
     .bind(branch_id)
+    .bind(only_owner)
     .fetch_one(&state.pool)
     .await
     .unwrap_or(0);
