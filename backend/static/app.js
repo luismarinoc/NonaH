@@ -137,6 +137,16 @@ function screen(title, body, options = {}) {
     back.onclick = options.back;
     actions.append(back);
   }
+  // Anyone may change their own password, from wherever they are. Without this
+  // it could only be done when the app demanded it, on the first sign-in.
+  if (options.back || options.home) {
+    const mine = document.createElement("button");
+    mine.type = "button";
+    mine.className = "back";
+    mine.textContent = "Mi clave";
+    mine.onclick = () => passwordScreen(start);
+    actions.append(mine);
+  }
   if (actions.childElementCount) header.append(actions);
   // The connected branch rides in the middle of the top bar, large enough to
   // read it from the floor without looking for it.
@@ -226,7 +236,9 @@ function loginScreen(notice) {
   };
 }
 
-function passwordScreen() {
+// `back` is where the person was. Without it the form belongs to the first
+// sign-in, when there is nowhere to return to but the door.
+function passwordScreen(back) {
   screen("Nueva contraseña", `
     <form id="password" class="stack">
       <label>Actual<input name="current_password" type="password" required></label>
@@ -235,6 +247,7 @@ function passwordScreen() {
       <button class="primary" type="submit">Guardar</button>
     </form>`, {
     back: async () => {
+      if (back) return back();
       await api("POST", "/api/v1/auth/logout", {}).catch(() => {});
       loginScreen();
     },
@@ -248,6 +261,8 @@ function passwordScreen() {
         current_password: form.get("current_password"),
         new_password: form.get("new_password"),
       });
+      showOk("Contraseña cambiada.");
+      if (back) return back();
       start();
     } catch (error) {
       showError(error);

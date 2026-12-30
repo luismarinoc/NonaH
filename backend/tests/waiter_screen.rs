@@ -1414,6 +1414,25 @@ fn the_screens_are_found_where_the_host_says() {
     assert!(dockerfile.contains("ENV STATIC_DIR=/app/backend/static"));
 }
 
+/// A password could only be changed when the app demanded it, on the very first
+/// sign-in. After that nobody could change their own, not even the admin, whose
+/// password no other screen may touch. Every screen now carries the way.
+#[test]
+fn anyone_can_change_their_own_password() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("mine.textContent = \"Mi clave\";"));
+    // Returning through options.back could be the Salir action, which would sign
+    // the person out instead of bringing them back.
+    assert!(script.contains("mine.onclick = () => passwordScreen(start);"));
+    assert!(!script.contains("passwordScreen(options.back"), "returning never signs anybody out");
+    // It rides in the top bar of every screen, so it is never hunted for.
+    let header = script.split("function screen(").nth(1).expect("screen exists");
+    assert!(header.contains("\"Mi clave\""), "the way lives in the top bar");
+    // And the form knows how to return instead of always falling to the start.
+    assert!(script.contains("function passwordScreen(back)"));
+    assert!(script.contains("if (back) return back();"));
+}
+
 #[test]
 fn the_rename_button_always_answers() {
     let script = include_str!("../static/app.js");
