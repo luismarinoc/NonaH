@@ -2060,7 +2060,7 @@ fn product_sheet(body: &ProductBody) -> Result<ProductSheet, Response> {
 /// Finds a category by name, ignoring case, or adds it after the others and
 /// before the default one. Returns its stored name and position.
 async fn ensure_category(state: &AppState, company_id: Uuid, name: &str) -> Result<(String, i32), sqlx::Error> {
-    add_category(state, company_id, name).await?;
+    add_category(state, company_id, name, false).await?;
     sqlx::query_as::<_, (String, i32)>(
         "SELECT name, sort FROM product_categories WHERE company_id = $1 AND lower(name) = lower($2)",
     )
@@ -2071,13 +2071,13 @@ async fn ensure_category(state: &AppState, company_id: Uuid, name: &str) -> Resu
 }
 
 /// Adds a category unless the name is taken, in which case it returns `None`.
-async fn add_category(state: &AppState, company_id: Uuid, name: &str) -> Result<Option<Uuid>, sqlx::Error> {
+async fn add_category(state: &AppState, company_id: Uuid, name: &str, is_extra: bool) -> Result<Option<Uuid>, sqlx::Error> {
     sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO product_categories (id, company_id, name, sort, needs_kitchen)
+        "INSERT INTO product_categories (id, company_id, name, sort, needs_kitchen, is_extra)
          SELECT $1, $2, $3,
                 CASE WHEN $3 = $4 THEN $5
                      ELSE LEAST(COALESCE((SELECT max(sort) FROM product_categories WHERE company_id = $2 AND sort < $5), 0) + 1, $5 - 1) END,
-                lower($3) <> lower($6)
+                lower($3) <> lower($6), $7
          ON CONFLICT DO NOTHING
          RETURNING id",
     )
@@ -2087,6 +2087,7 @@ async fn add_category(state: &AppState, company_id: Uuid, name: &str) -> Result<
     .bind(DEFAULT_CATEGORY)
     .bind(DEFAULT_CATEGORY_SORT)
     .bind(KITCHEN_EXEMPT_CATEGORY)
+    .bind(is_extra)
     .fetch_optional(&state.pool)
     .await
 }
@@ -2094,6 +2095,8 @@ async fn add_category(state: &AppState, company_id: Uuid, name: &str) -> Result<
 #[derive(Deserialize)]
 struct CategoryBody {
     name: String,
+    /// Whether this category holds complements of a plate, not plates.
+    is_extra: Option<bool>,
 }
 
 /// A name an admin may give a category. The default one is not theirs to take.
@@ -2166,7 +2169,7 @@ async fn create_category(
         Ok(name) => name,
         Err(response) => return response,
     };
-    let id = match add_category(&state, company_id, &name).await {
+    let id = match add_category(&state, company_id, &name, body.is_extra.unwrap_or(false)).await {
         Ok(Some(id)) => id,
         Ok(None) => return category_taken(),
         Err(_) => return internal(),
@@ -2626,6 +2629,9 @@ struct LineBody {
     quantity: i32,
     amount: Option<i32>,
     note: Option<String>,
+    /// The plate this extra hangs from. Only an extra may name one, and only a
+    /// plate of this same bill.
+    parent_line_id: Option<Uuid>,
 }
 
 async fn add_line(
@@ -2666,8 +2672,8 @@ async fn add_line(
     if status != "open" {
         return error_response(StatusCode::CONFLICT, "BILL_CLOSED", "Bill is not open");
     }
-    let price = sqlx::query_as::<_, (String, i32, bool)>(
-        "SELECT p.name, p.price, NOT c.needs_kitchen
+    let price = sqlx::query_as::<_, (String, i32, bool, bool)>(
+        "SELECT p.name, p.price, NOT c.needs_kitchen, c.is_extra
          FROM products p
          JOIN product_categories c ON c.company_id = p.company_id AND c.name = p.category
          WHERE p.id = $1 AND p.company_id = $2 AND p.status = 'active' AND p.price IS NOT NULL",
@@ -2676,10 +2682,32 @@ async fn add_line(
     .bind(company_id)
     .fetch_optional(&mut *tx)
     .await;
-    let Ok(Some((name, unit_amount, exempt))) = price else {
+    let Ok(Some((name, unit_amount, exempt, is_extra))) = price else {
         return not_found();
     };
-    let inserted = merge_line(&mut tx, bill_id, body.product_id, &name, body.quantity, unit_amount, note, draft_round, !exempt).await;
+    // An extra hangs from a plate of this bill; nothing else hangs from
+    // anything. A plate under a plate, an extra under an extra, or a plate of
+    // another table would all make the kitchen comanda a lie.
+    let bad_parent = |message: &str| error_response(StatusCode::BAD_REQUEST, "INVALID_PARENT_LINE", message);
+    if let Some(parent) = body.parent_line_id {
+        if !is_extra {
+            return bad_parent("Only an extra may hang from a plate");
+        }
+        let plate = sqlx::query_scalar::<_, bool>(
+            "SELECT parent_line_id IS NULL FROM bill_lines WHERE id = $1 AND bill_id = $2",
+        )
+        .bind(parent)
+        .bind(bill_id)
+        .fetch_optional(&mut *tx)
+        .await;
+        match plate {
+            Ok(Some(true)) => {}
+            Ok(Some(false)) => return bad_parent("An extra cannot hang from another extra"),
+            Ok(None) => return bad_parent("That plate is not on this bill"),
+            Err(_) => return internal(),
+        }
+    }
+    let inserted = merge_line(&mut tx, bill_id, body.product_id, &name, body.quantity, unit_amount, note, draft_round, !exempt, body.parent_line_id).await;
     if inserted.is_err() || tx.commit().await.is_err() {
         return internal();
     }
@@ -2699,11 +2727,12 @@ async fn merge_line(
     note: &str,
     round: i32,
     needs_kitchen: bool,
+    parent_line_id: Option<Uuid>,
 ) -> Result<sqlx::postgres::PgQueryResult, sqlx::Error> {
     sqlx::query(
-        "INSERT INTO bill_lines (id, bill_id, product_id, name, quantity, unit_amount, note, round, sent_at, needs_kitchen)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9 THEN NULL ELSE now() END, $9)
-         ON CONFLICT (bill_id, product_id, unit_amount, note, round, needs_kitchen)
+        "INSERT INTO bill_lines (id, bill_id, product_id, name, quantity, unit_amount, note, round, sent_at, needs_kitchen, parent_line_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9 THEN NULL ELSE now() END, $9, $10)
+         ON CONFLICT (bill_id, product_id, unit_amount, note, round, needs_kitchen, parent_line_id)
          DO UPDATE SET quantity = bill_lines.quantity + EXCLUDED.quantity",
     )
     .bind(Uuid::new_v4())
@@ -2715,6 +2744,7 @@ async fn merge_line(
     .bind(note)
     .bind(round)
     .bind(needs_kitchen)
+    .bind(parent_line_id)
     .execute(&mut **tx)
     .await
 }
@@ -3023,8 +3053,8 @@ async fn set_line_quantity(
     if status != "open" {
         return error_response(StatusCode::CONFLICT, "BILL_CLOSED", "Bill is not open");
     }
-    let line = sqlx::query_as::<_, (Uuid, i32, i32, String, String, bool)>(
-        "SELECT bl.product_id, bl.unit_amount, bl.quantity, bl.name, bl.note, bl.needs_kitchen
+    let line = sqlx::query_as::<_, (Uuid, i32, i32, String, String, bool, Option<Uuid>)>(
+        "SELECT bl.product_id, bl.unit_amount, bl.quantity, bl.name, bl.note, bl.needs_kitchen, bl.parent_line_id
          FROM bill_lines bl
          WHERE bl.id = $1 AND bl.bill_id = $2 FOR UPDATE OF bl",
     )
@@ -3032,7 +3062,7 @@ async fn set_line_quantity(
     .bind(bill_id)
     .fetch_optional(&mut *tx)
     .await;
-    let Ok(Some((product_id, unit_amount, before, name, note, needs_kitchen))) = line else {
+    let Ok(Some((product_id, unit_amount, before, name, note, needs_kitchen, parent_line_id))) = line else {
         return not_found();
     };
     let original_total = if needs_kitchen {
@@ -3054,7 +3084,8 @@ async fn set_line_quantity(
         let total: i64 = rows.iter().map(|row| i64::from(row.1)).sum();
         if i64::from(body.quantity) > total {
             let extra = (i64::from(body.quantity) - total) as i32;
-            if merge_line(&mut tx, bill_id, product_id, &name, extra, unit_amount, &note, draft_round, true).await.is_err() {
+            // More of the same thing stays on the same plate.
+            if merge_line(&mut tx, bill_id, product_id, &name, extra, unit_amount, &note, draft_round, true, parent_line_id).await.is_err() {
                 return internal();
             }
         } else if i64::from(body.quantity) < total {
@@ -3911,7 +3942,16 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
     .await
     .unwrap_or(0);
     let lines = sqlx::query_as::<_, BillLineRow>(
-        "SELECT id, product_id, name, quantity, unit_amount, note, ready, round, sent_at IS NOT NULL AS sent, needs_kitchen FROM bill_lines WHERE bill_id = $1 ORDER BY name, note, id",
+        // Extras read under their plate, so the bill is ordered as it is served:
+        // the plate first, then what hangs from it.
+        "SELECT bl.id, bl.product_id, bl.name, bl.quantity, bl.unit_amount, bl.note, bl.ready, bl.round,
+                bl.sent_at IS NOT NULL AS sent, bl.needs_kitchen, bl.parent_line_id,
+                COALESCE(c.is_extra, false) AS is_extra
+         FROM bill_lines bl
+         LEFT JOIN products p ON p.id = bl.product_id
+         LEFT JOIN product_categories c ON c.company_id = p.company_id AND c.name = p.category
+         WHERE bl.bill_id = $1
+         ORDER BY COALESCE(bl.parent_line_id, bl.id), (bl.parent_line_id IS NOT NULL), bl.name, bl.note, bl.id",
     )
     .bind(bill_id)
     .fetch_all(&state.pool)
@@ -3934,7 +3974,9 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
             "ready": line.ready,
             "round": line.round,
             "sent": line.sent,
-            "needs_kitchen": line.needs_kitchen
+            "needs_kitchen": line.needs_kitchen,
+            "parent_line_id": line.parent_line_id,
+            "is_extra": line.is_extra
         })).collect::<Vec<_>>()
     }))
     .into_response()
@@ -3943,6 +3985,8 @@ async fn bill_summary(state: &AppState, bill_id: Uuid, operation_number: Option<
 #[derive(sqlx::FromRow)]
 struct BillLineRow {
     needs_kitchen: bool,
+    parent_line_id: Option<Uuid>,
+    is_extra: bool,
     id: Uuid,
     product_id: Uuid,
     name: String,
