@@ -420,7 +420,6 @@ function setupScreen() {
       return figure;
     };
     kpis.append(
-      kpi("Ticket promedio", money(totals.average_ticket || 0), "por cuenta cerrada"),
       ...(data.is_today ? [kpi("En mesa ahora", money(totals.open_total || 0), (totals.open_count || 0) + " mesas abiertas", "live")] : []),
       kpi("Anuladas", String(totals.cancelled_count || 0), "no suman al total", "muted"),
     );
