@@ -795,8 +795,11 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 .branch-bar { height: 0.45rem; background: var(--ink-800); border-radius: 999px; overflow: hidden; }
 .branch-bar span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 .branch-stats { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.8rem; margin: 0; font-size: 0.88rem; }
+.branch-stats { gap: 0 0.8rem; }
 .branch-stats dt { color: var(--muted); }
 .branch-stats dd { margin: 0; font-weight: 600; text-align: right; }
+/* Rows, so the eye can run down them without counting boxes. */
+.branch-stats dt, .branch-stats dd { padding: 0.25rem 0; border-top: 1px solid var(--line); }
 .branch-top-products { margin: 0; font-size: 0.82rem; color: var(--stone-200); }
 
 .service-tag {
@@ -879,14 +882,18 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 .menu-empty { grid-column: 1 / -1; padding: 1rem; text-align: center; }
 
 .branch-trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; }
-.trio { display: grid; gap: 0.05rem; padding: 0.5rem 0.55rem; border-radius: 0.6rem; background: var(--ink-900); }
+/* Open space and one hairline instead of a box inside a box inside a box.
+   The colour that tells dine-in from takeaway moves to the rule on top. */
+.trio { display: grid; gap: 0.05rem; padding: 0.55rem 0.7rem 0.1rem; border-top: 3px solid var(--line-strong); }
 .trio strong { font-size: 1.05rem; color: var(--brand-indigo); }
 .trio small { color: var(--muted); font-size: 0.75rem; }
 .trio .kpi-label { font-size: 0.68rem; }
-.trio-here { border-left: 4px solid var(--brand-indigo); }
-.trio-togo { border-left: 4px solid var(--accent); }
-.trio-all { background: var(--brand-indigo); }
-.trio-all strong, .trio-all small, .trio-all .kpi-label { color: #ffffff; }
+.branch-trio { gap: 0; }
+.branch-trio > .trio + .trio { box-shadow: inset 1px 0 0 var(--line); }
+.trio-here { border-top-color: var(--brand-indigo); }
+.trio-togo { border-top-color: var(--accent); }
+.trio-all { border-top-color: var(--brand-indigo); }
+.trio-all strong { color: var(--brand-indigo); font-weight: 800; }
 
 .home-menu { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
 

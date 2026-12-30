@@ -95,7 +95,9 @@ function skeletons(box, count) {
   grid.className = "branch-grid";
   grid.setAttribute("aria-hidden", "true");
   for (let index = 0; index < count; index++) {
-    grid.append(document.createElement("div")).className = "skeleton";
+    const block = document.createElement("div");
+    block.className = "skeleton";
+    grid.append(block);
   }
   box.append(grid);
 }

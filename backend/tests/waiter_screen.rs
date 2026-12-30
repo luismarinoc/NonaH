@@ -1207,6 +1207,35 @@ fn the_screens_answer_the_touch_and_the_wait() {
     }
     assert!(style.contains(".skeleton {"));
     assert!(script.contains("skeletons(box, 4)"), "the summary waits with shapes, not a blank page");
+    // append() returns nothing: reading a property off it threw and left the
+    // summary blank. The block is built, then appended.
+    assert!(!script.contains("grid.append(document.createElement(\"div\")).className"));
+    assert!(script.contains("block.className = \"skeleton\";\n    grid.append(block);"));
+}
+
+/// A branch card used to hold three boxes inside a box inside a box. The
+/// figures now stand in open space, divided by one hairline, and the colour
+/// that told dine-in from takeaway moved from a filled background to a rule.
+/// The palette itself does not change.
+#[test]
+fn the_figures_stand_in_space_instead_of_nested_boxes() {
+    let style = include_str!("../static/app.css");
+    for gone in [
+        ".trio { display: grid; gap: 0.05rem; padding: 0.5rem 0.55rem; border-radius: 0.6rem; background: var(--ink-900); }",
+        ".trio-all { background: var(--brand-indigo); }",
+        ".trio-all strong, .trio-all small, .trio-all .kpi-label { color: #ffffff; }",
+    ] {
+        assert!(!style.contains(gone), "the box is still there: {gone}");
+    }
+    assert!(style.contains(".trio { display: grid; gap: 0.05rem; padding: 0.55rem 0.7rem 0.1rem; border-top: 3px solid var(--line-strong); }"));
+    assert!(style.contains(".branch-trio > .trio + .trio { box-shadow: inset 1px 0 0 var(--line); }"));
+    // The same three colours keep saying the same three things.
+    assert!(style.contains(".trio-here { border-top-color: var(--brand-indigo); }"));
+    assert!(style.contains(".trio-togo { border-top-color: var(--accent); }"));
+    assert!(style.contains(".trio-all { border-top-color: var(--brand-indigo); }"));
+    assert!(style.contains(".trio-all strong { color: var(--brand-indigo); font-weight: 800; }"));
+    // And the stats below read as rows, not as a wall of text.
+    assert!(style.contains(".branch-stats dt, .branch-stats dd { padding: 0.25rem 0; border-top: 1px solid var(--line); }"));
 }
 
 #[test]
