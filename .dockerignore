@@ -1,0 +1,8 @@
+target/
+.git/
+.worktrees/
+.env
+.env.*
+odd/
+*.md
+scripts/

@@ -41,8 +41,12 @@ async fn main() -> ExitCode {
     }
     let port = config.port;
     let database = database_name(&config.database_url);
-    println!("listening on 127.0.0.1:{port} env={} database={database}", config.app_env);
-    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+    // Inside a container 127.0.0.1 means "only myself", so nothing outside
+    // reaches the app. The address is a setting; it stays on the loopback
+    // unless the host asks for more.
+    let bind_address = env::var("BIND_ADDRESS").unwrap_or_else(|_| "127.0.0.1".to_string());
+    println!("listening on {bind_address}:{port} env={} database={database}", config.app_env);
+    let listener = match tokio::net::TcpListener::bind((bind_address.as_str(), port)).await {
         Ok(listener) => listener,
         Err(error) => {
             eprintln!("bind failed: {error}");

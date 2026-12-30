@@ -1382,6 +1382,20 @@ fn the_category_screen_can_mark_a_category_as_extras() {
     assert!(script.contains("Son extras de un plato"));
 }
 
+/// Inside a container, 127.0.0.1 means "only myself": nothing outside could
+/// reach the app and the host would read it as down. The address is a setting,
+/// and it stays on the loopback unless something says otherwise.
+#[test]
+fn the_server_can_listen_beyond_its_own_machine() {
+    let main = include_str!("../src/main.rs");
+    assert!(main.contains("env::var(\"BIND_ADDRESS\")"), "the address is a setting");
+    assert!(main.contains("unwrap_or_else(|_| \"127.0.0.1\".to_string())"), "and stays local by default");
+    assert!(main.contains("TcpListener::bind((bind_address.as_str(), port))"));
+    assert!(!main.contains("bind((\"127.0.0.1\", port))"), "the fixed address is gone");
+    // What it prints has to be the truth, or a log sends you hunting.
+    assert!(main.contains("listening on {bind_address}:{port}"));
+}
+
 #[test]
 fn the_rename_button_always_answers() {
     let script = include_str!("../static/app.js");
