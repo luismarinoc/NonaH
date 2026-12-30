@@ -937,3 +937,25 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 /* The card holds a name and a price, so it is a grid and the price ends right. */
 .products button { display: grid; align-content: space-between; }
 .products button .amount, .tables-zone .open-bills button span { justify-self: end; }
+
+/* The touch answers: the button sinks a hair under the finger, so a busy hand
+   knows the tap landed without waiting for the screen to change. */
+button { transition: transform 0.08s ease-out; }
+button:active:not(:disabled) { transform: translateY(1px) scale(0.99); }
+/* Money lines up as a column only when every digit takes the same width. */
+.kpi-value, .price, .now-total, .branch-sold, .split strong, .trio strong,
+.products button .amount, .tables-zone .open-bills button span,
+.branch-stats dd, #total { font-variant-numeric: tabular-nums; }
+/* Shapes to look at while a screen loads, instead of a blank page. */
+.skeleton {
+  min-height: 7.5rem;
+  border-radius: 1rem;
+  background: linear-gradient(100deg, var(--ink-900) 30%, var(--ink-850) 50%, var(--ink-900) 70%);
+  background-size: 300% 100%;
+  animation: sweep 1.3s linear infinite;
+}
+@keyframes sweep { from { background-position: 150% 0; } to { background-position: -50% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none; }
+  .skeleton { animation: none; }
+}

@@ -88,6 +88,18 @@ async function api(method, path, body) {
   return data;
 }
 
+// Placeholder blocks that hold a screen's shape while its figures load.
+function skeletons(box, count) {
+  box.replaceChildren();
+  const grid = document.createElement("div");
+  grid.className = "branch-grid";
+  grid.setAttribute("aria-hidden", "true");
+  for (let index = 0; index < count; index++) {
+    grid.append(document.createElement("div")).className = "skeleton";
+  }
+  box.append(grid);
+}
+
 function money(amount) {
   return new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP", maximumFractionDigits: 0 }).format(amount);
 }
@@ -324,6 +336,8 @@ function setupScreen() {
       if (text !== undefined) element.textContent = text;
       return element;
     };
+    // Shapes while the figures travel: a blank page reads as a broken screen.
+    skeletons(box, 4);
     let data;
     try {
       data = await api("GET", "/api/v1/companies/" + item.company.id + "/summary" + (date ? "?date=" + encodeURIComponent(date) : ""));

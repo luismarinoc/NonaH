@@ -1190,6 +1190,25 @@ fn every_amount_is_read_down_the_right_edge() {
     assert!(style.contains(".kpi, .split, .trio { display: grid; }"));
 }
 
+/// Three details a busy hand and a tired eye need: a button that answers the
+/// touch, figures that line up as a column, and something to look at while the
+/// screen loads instead of a blank page.
+#[test]
+fn the_screens_answer_the_touch_and_the_wait() {
+    let style = include_str!("../static/app.css");
+    let kitchen = include_str!("../static/kitchen.css");
+    let script = include_str!("../static/app.js");
+    for sheet in [style, kitchen] {
+        assert!(sheet.contains("button:active:not(:disabled) { transform: translateY(1px) scale(0.99); }"));
+        // Numbers line up only when every digit is the same width.
+        assert!(sheet.contains("font-variant-numeric: tabular-nums;"));
+        // Someone who asked for less movement gets none.
+        assert!(sheet.contains("@media (prefers-reduced-motion: reduce)"));
+    }
+    assert!(style.contains(".skeleton {"));
+    assert!(script.contains("skeletons(box, 4)"), "the summary waits with shapes, not a blank page");
+}
+
 #[test]
 fn the_rename_button_always_answers() {
     let script = include_str!("../static/app.js");

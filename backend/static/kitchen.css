@@ -125,3 +125,10 @@ li { background: var(--ink-950); border-color: var(--line); box-shadow: 0 1px 2p
   text-align: center;
   white-space: nowrap;
 }
+
+/* The touch answers, so a busy hand knows "Listo" landed. */
+button { transition: transform 0.08s ease-out; }
+button:active:not(:disabled) { transform: translateY(1px) scale(0.99); }
+/* The minutes are read as a column across the screen. */
+.waiting, .turn { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { button { transition: none; } }
