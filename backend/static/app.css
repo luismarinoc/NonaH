@@ -122,6 +122,14 @@ body {
   text-transform: uppercase;
 }
 
+/* The admin bar is read with a mouse, so it gives back the height a finger
+   needs. The waiter bar carries the branch name and keeps every touch target
+   at its full size. */
+.top:not(.has-branch) { margin-bottom: 0.5rem; }
+.top:not(.has-branch) .back { min-height: 2.2rem; padding-block: 0.3rem; }
+.top:not(.has-branch) h1 { font-size: var(--step-2); }
+.top:not(.has-branch) .eyebrow { margin: 0; font-size: 0.72rem; }
+
 .panel {
   background: var(--ink-850);
   border: 1px solid var(--ink-750);
