@@ -135,3 +135,5 @@ Runner: `cargo test --manifest-path backend/Cargo.toml -- --test-threads=1` (nev
 - T26 [S24] parent — migration 021 `branches.late_minutes`, `GET /api/v1/branch-settings`, the field in "Más datos", both screens reading it.
 - S25. «Cuando le doy salir de cocina, no se va al "login" principal. No quiero tener dos "login", quiero tener uno solo.» The kitchen page lost its own login and password forms; it sends the cook to "/", which already routes a cook to the kitchen.
 - T27 [S25] parent — `toFrontDoor()` in `kitchen.js`. RED first, 32 kitchen tests green, seen in the browser entering and leaving.
+- S26. «Necesito que los importes siempre estén del lado derecho. Tanto en la pantalla de administrador como en la pantalla de gaucho [garzón]. Siempre tienen que estar del lado derecho. Alineación.»
+- T28 [S26] parent — right-aligned amounts in `app.css`: boards, branch trios, period tables, table cards, menu cards and ticket lines. RED first, full suite green, seen in the browser on both screens.

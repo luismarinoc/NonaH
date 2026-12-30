@@ -927,3 +927,13 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 .pickup li strong { flex: none; font-size: 1.1rem; }
 .pickup li span { flex: 1; min-width: 0; }
 .pickup li button { flex: none; min-height: 2.75rem; border-color: #fff; background: #fff; color: var(--ok-text); font-weight: 700; }
+
+/* Money reads down a column. Labels and names stay on the left, where the eye
+   starts; every amount is pushed to the right edge of whatever holds it. */
+.kpi, .split, .trio { display: grid; }
+.kpi .kpi-value, .split strong, .trio strong { text-align: right; }
+.period-section td:last-child, .period-section th:last-child { text-align: right; }
+.price, .now-total, .branch-sold { margin-left: auto; text-align: right; }
+/* The card holds a name and a price, so it is a grid and the price ends right. */
+.products button { display: grid; align-content: space-between; }
+.products button .amount, .tables-zone .open-bills button span { justify-self: end; }

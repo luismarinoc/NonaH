@@ -1171,6 +1171,25 @@ fn the_branch_sheet_keeps_the_long_wait_minutes() {
     assert!(script.contains("form.elements.late_minutes.value = current.late_minutes"));
 }
 
+/// Money reads down a column, so every amount sits on the right: the figures on
+/// the admin boards, the last column of every period table, and the prices on
+/// the waiter's ticket. Labels stay on the left, where the eye starts.
+#[test]
+fn every_amount_is_read_down_the_right_edge() {
+    let style = include_str!("../static/app.css");
+    for rule in [
+        ".kpi .kpi-value, .split strong, .trio strong { text-align: right; }",
+        ".period-section td:last-child, .period-section th:last-child { text-align: right; }",
+        ".price, .now-total, .branch-sold { margin-left: auto; text-align: right; }",
+        ".products button { display: grid; align-content: space-between; }",
+        ".products button .amount, .tables-zone .open-bills button span { justify-self: end; }",
+    ] {
+        assert!(style.contains(rule), "missing {rule}");
+    }
+    // The figure itself stacks label, amount and hint, so the amount can move.
+    assert!(style.contains(".kpi, .split, .trio { display: grid; }"));
+}
+
 #[test]
 fn the_rename_button_always_answers() {
     let script = include_str!("../static/app.js");
