@@ -451,11 +451,9 @@ function setupScreen() {
       };
       stat("Parte del día", share + "%");
       stat("Cerradas", String(row.closed_count));
-      stat("Ticket promedio", money(row.average_ticket));
       if (data.is_today) stat("Abiertas", row.open_count + " · " + money(row.open_total));
       stat("Anuladas", String(row.cancelled_count));
 
-      const best3 = (row.top_products || []).map((entry) => entry.quantity + " × " + entry.name).join(" · ");
       const trio = node("div", "branch-trio");
       const piece = (label, amount, count, tone) => {
         const figure = node("div", "trio trio-" + tone);
@@ -465,7 +463,7 @@ function setupScreen() {
       piece("Local", row.dine_in_total, row.dine_in_count, "here");
       piece("Para llevar", row.takeaway_total, row.takeaway_count, "togo");
       piece("Total", row.sold_total, row.closed_count, "all");
-      tile.append(top, trio, bar, stats, node("p", "branch-top-products", best3 ? "Más vendido: " + best3 : (data.is_today ? "Todavía sin ventas hoy" : "Sin ventas ese día")));
+      tile.append(top, trio, bar, stats);
       if (branch) tile.onclick = () => localHome(item.company, branch);
       grid.append(tile);
     }

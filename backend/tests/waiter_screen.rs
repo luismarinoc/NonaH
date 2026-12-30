@@ -1234,8 +1234,12 @@ fn the_figures_stand_in_space_instead_of_nested_boxes() {
     assert!(style.contains(".trio-togo { border-top-color: var(--accent); }"));
     assert!(style.contains(".trio-all { border-top-color: var(--brand-indigo); }"));
     assert!(style.contains(".trio-all strong { color: var(--brand-indigo); font-weight: 800; }"));
-    // And the stats below read as rows, not as a wall of text.
-    assert!(style.contains(".branch-stats dt, .branch-stats dd { padding: 0.25rem 0; border-top: 1px solid var(--line); }"));
+    // And the stats below read as rows, not as a wall of text. The rows are
+    // tighter than they were: the card was too tall to take in at a glance.
+    assert!(style.contains(".branch-stats dt, .branch-stats dd { padding: 0.16rem 0; border-top: 1px solid var(--line); }"));
+    // The card alone is compressed. The same figures keep their room wherever
+    // else they appear, so nothing shrinks that nobody asked to shrink.
+    assert!(style.contains(".branch-tile .trio { padding: 0.4rem 0.6rem 0.1rem; }"));
 }
 
 /// D1 and D5. One ladder of sizes instead of ad-hoc rems, hierarchy carried by
