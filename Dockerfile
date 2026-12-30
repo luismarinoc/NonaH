@@ -36,6 +36,7 @@ USER nonah
 
 # Inside a container the loopback reaches nobody.
 ENV BIND_ADDRESS=0.0.0.0
+ENV STATIC_DIR=/app/backend/static
 ENV PORT=8080
 EXPOSE 8080
 

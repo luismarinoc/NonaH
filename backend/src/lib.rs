@@ -153,7 +153,14 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/kitchen/voids", get(kitchen_voids))
         .route("/api/v1/kitchen/voids/{id}/dismiss", post(dismiss_kitchen_void))
         .layer(middleware::from_fn(require_csrf))
-        .fallback_service(ServeDir::new(concat!(env!("CARGO_MANIFEST_DIR"), "/static")))
+        // CARGO_MANIFEST_DIR is decided while compiling: inside a container
+        // that path belongs to the build stage and is gone from the image that
+        // ships. The host names the directory; the compiled path is the default
+        // so local work is unchanged.
+        .fallback_service(ServeDir::new(
+            std::env::var("STATIC_DIR")
+                .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/static").to_string()),
+        ))
         .layer(middleware::map_response(revalidate))
         .with_state(state)
 }

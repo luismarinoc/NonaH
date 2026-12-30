@@ -1396,6 +1396,20 @@ fn the_server_can_listen_beyond_its_own_machine() {
     assert!(main.contains("listening on {bind_address}:{port}"));
 }
 
+/// CARGO_MANIFEST_DIR is decided while compiling. In a container that path
+/// belongs to the build stage and does not exist in the image that ships, so
+/// every screen answered 404. The directory is a setting now, with the compiled
+/// path as the default that keeps local work unchanged.
+#[test]
+fn the_screens_are_found_where_the_host_says() {
+    let lib = include_str!("../src/lib.rs");
+    assert!(lib.contains("std::env::var(\"STATIC_DIR\")"), "the directory is a setting");
+    assert!(lib.contains("unwrap_or_else(|_| concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/static\").to_string())"));
+    assert!(!lib.contains("ServeDir::new(concat!("), "the compiled path is no longer forced");
+    let dockerfile = include_str!("../../Dockerfile");
+    assert!(dockerfile.contains("ENV STATIC_DIR=/app/backend/static"));
+}
+
 #[test]
 fn the_rename_button_always_answers() {
     let script = include_str!("../static/app.js");
