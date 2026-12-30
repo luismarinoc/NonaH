@@ -1238,6 +1238,55 @@ fn the_figures_stand_in_space_instead_of_nested_boxes() {
     assert!(style.contains(".branch-stats dt, .branch-stats dd { padding: 0.25rem 0; border-top: 1px solid var(--line); }"));
 }
 
+/// D1 and D5. One ladder of sizes instead of ad-hoc rems, hierarchy carried by
+/// weight and colour, and a start screen that stops being a centred stack: the
+/// day's figures lead at the left, the branches follow. The palette is
+/// untouched, and a narrow screen still collapses to one column.
+#[test]
+fn the_type_follows_one_ladder_and_the_start_leads_from_the_left() {
+    let style = include_str!("../static/app.css");
+    // One ladder, named once, used everywhere.
+    for step in [
+        "--step-0: 0.78rem;",
+        "--step-1: 0.9rem;",
+        "--step-2: 1.05rem;",
+        "--step-3: 1.35rem;",
+        "--step-4: 1.9rem;",
+        "--step-5: clamp(2.1rem, 3.4vw, 3rem);",
+    ] {
+        assert!(style.contains(step), "missing {step}");
+    }
+    assert!(style.contains("h1 {\n  font-size: var(--step-3);"));
+    assert!(style.contains("h2 {\n  margin: 0 0 0.75rem;\n  font-size: var(--step-0);"));
+    assert!(style.contains(".kpi-value { font-size: var(--step-4);"));
+    assert!(style.contains(".branch-now {\n  margin: 0;\n  font-size: var(--step-5);"));
+    // Reading text stops at a comfortable line length.
+    assert!(style.contains("max-width: 65ch;"));
+
+    // The start screen leads from the left and keeps one column on a phone.
+    assert!(style.contains(".home-lead .branch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }"));
+    assert!(style.contains(".home-lead { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 2fr); gap: 1.4rem; align-items: start; }"));
+    // Every column the wide screen adds has to be undone on a phone.
+    assert!(style.contains("@media (max-width: 900px) {\n  .home-lead { grid-template-columns: minmax(0, 1fr); }\n  .home-lead .service-split,\n  .home-lead .kpis,\n  .home-lead .branch-grid { grid-template-columns: minmax(0, 1fr); }"));
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("lead.className = \"home-lead\""));
+    assert!(script.contains("figures.append(split, kpis);"), "the figures lead");
+    assert!(script.contains("lead.append(grid);"), "and the branch tiles follow on the wide side");
+}
+
+/// On a phone the sell screen stacks. What the waiter needs first has to come
+/// first: the table and its total above the menu, product names on a full
+/// line, and a pickup notice that never swallows the screen.
+#[test]
+fn the_sell_screen_puts_the_table_first_on_a_phone() {
+    let style = include_str!("../static/app.css");
+    assert!(style.contains(".ticket { position: static; order: -1; }"));
+    assert!(style.contains("  .products { grid-template-columns: minmax(0, 1fr); }"));
+    assert!(style.contains("  .pickup ul { max-height: 30vh; }"));
+    // The wide screen keeps the menu beside the ticket.
+    assert!(style.contains(".sell {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) 24rem;"));
+}
+
 #[test]
 fn the_rename_button_always_answers() {
     let script = include_str!("../static/app.js");

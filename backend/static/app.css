@@ -20,6 +20,15 @@
   --stone: #B8BECB;
   --muted: #56627c;
 
+  /* One ladder of sizes. Everything that is text picks a step, never a loose
+     rem, so the screens keep one voice. Colours are untouched. */
+  --step-0: 0.78rem;
+  --step-1: 0.9rem;
+  --step-2: 1.05rem;
+  --step-3: 1.35rem;
+  --step-4: 1.9rem;
+  --step-5: clamp(2.1rem, 3.4vw, 3rem);
+
   --accent: #E93D0D;
   --accent-hover: #d13509;
   --accent-soft: rgb(233 61 13 / 0.12);
@@ -85,7 +94,7 @@ body {
 
 .branch-now {
   margin: 0;
-  font-size: clamp(1.9rem, 3.4vw, 2.9rem);
+  font-size: var(--step-5);
   font-weight: 800;
   letter-spacing: -0.02em;
   line-height: 1.05;
@@ -116,15 +125,17 @@ body {
 }
 
 h1 {
-  font-size: 1.6rem;
-  font-weight: 650;
-  letter-spacing: -0.03em;
+  font-size: var(--step-3);
+  font-weight: 700;
+  letter-spacing: -0.02em;
   margin: 0;
 }
 
+/* A section title is a quiet label: hierarchy comes from weight and colour. */
 h2 {
   margin: 0 0 0.75rem;
-  font-size: 0.95rem;
+  font-size: var(--step-0);
+  font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--stone-200);
@@ -322,9 +333,17 @@ button.less {
 .quiet-field input { min-height: 2.6rem; }
 .quiet { display: grid; grid-template-columns: 1fr 1fr; gap: 0.45rem; }
 .quiet button { min-height: 2.8rem; font-size: 0.95rem; }
+/* On a phone the sell screen stacks, and what the waiter needs first goes
+   first: the table and its total, then the menu. Otherwise the total sits
+   below the whole menu and is reached only by scrolling. */
 @media (max-width: 800px) {
   .sell { grid-template-columns: 1fr; }
-  .ticket { position: static; }
+  .ticket { position: static; order: -1; }
+  /* Long names like "Nonna Americana + papas" need the full width. */
+  .products { grid-template-columns: minmax(0, 1fr); }
+  /* The pickup notice may take a third of the screen, never half. */
+  .pickup ul { max-height: 30vh; }
+  .zone { padding: 0.5rem; }
 }
 .amount { display: block; color: var(--stone-200); font-size: 0.95rem; }
 .now { display: grid; gap: 1rem; }
@@ -339,9 +358,9 @@ button.less {
 }
 .kpi.good { border-color: var(--ok); }
 .kpi.live { border-color: var(--accent); }
-.kpi-label { color: var(--stone-200); font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; }
-.kpi-value { font-size: 2rem; letter-spacing: -0.03em; }
-.kpi-hint { color: var(--muted); font-size: 0.85rem; }
+.kpi-label { color: var(--stone-200); font-size: var(--step-0); font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; }
+.kpi-value { font-size: var(--step-4); letter-spacing: -0.02em; }
+.kpi-hint { color: var(--muted); font-size: var(--step-1); }
 .now-group { display: grid; gap: 0.6rem; }
 .now-group h2 { margin: 0; font-size: 1.15rem; }
 .now-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
@@ -790,8 +809,8 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 }
 .branch-tile:hover, .branch-tile:focus-visible { border-top-color: var(--accent); }
 .branch-top { display: flex; justify-content: space-between; align-items: baseline; gap: 0.6rem; }
-.branch-name { font-size: 1.15rem; }
-.branch-sold { font-size: 1.35rem; font-weight: 800; }
+.branch-name { font-size: var(--step-2); font-weight: 700; }
+.branch-sold { font-size: var(--step-3); font-weight: 800; }
 .branch-bar { height: 0.45rem; background: var(--ink-800); border-radius: 999px; overflow: hidden; }
 .branch-bar span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 .branch-stats { display: grid; grid-template-columns: auto 1fr; gap: 0.2rem 0.8rem; margin: 0; font-size: 0.88rem; }
@@ -833,7 +852,7 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
   background: var(--ink-950);
   border: 1px solid var(--line);
 }
-.split strong { font-size: 2.1rem; letter-spacing: -0.03em; color: var(--brand-indigo); }
+.split strong { font-size: var(--step-4); letter-spacing: -0.02em; color: var(--brand-indigo); }
 .split.split-here { border-left: 6px solid var(--brand-indigo); }
 .split.split-togo { border-left: 6px solid var(--accent); }
 .split.split-all { background: var(--brand-indigo); border-color: var(--brand-indigo); }
@@ -885,7 +904,7 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 /* Open space and one hairline instead of a box inside a box inside a box.
    The colour that tells dine-in from takeaway moves to the rule on top. */
 .trio { display: grid; gap: 0.05rem; padding: 0.55rem 0.7rem 0.1rem; border-top: 3px solid var(--line-strong); }
-.trio strong { font-size: 1.05rem; color: var(--brand-indigo); }
+.trio strong { font-size: var(--step-2); color: var(--brand-indigo); }
 .trio small { color: var(--muted); font-size: 0.75rem; }
 .trio .kpi-label { font-size: 0.68rem; }
 .branch-trio { gap: 0; }
@@ -965,4 +984,25 @@ button:active:not(:disabled) { transform: translateY(1px) scale(0.99); }
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
   .skeleton { animation: none; }
+}
+
+/* Reading text stops at a comfortable line length; figures never do. */
+.hint, .branch-top-products, .period-section p, .empty { max-width: 65ch; }
+
+/* D5. The start screen stops being a centred stack: the day's figures lead on
+   the left, the branches follow on the right. A phone keeps one column. */
+.home-lead { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 2fr); gap: 1.4rem; align-items: start; }
+.home-lead .service-split { grid-template-columns: minmax(0, 1fr); }
+.home-lead .kpis { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+/* Two branch cards per row, so a label never breaks in half. */
+.home-lead .branch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.home-lead .trio .kpi-label { white-space: nowrap; }
+/* A narrow screen undoes every one of those columns: one thing per row, or the
+   labels break in half and the figures stop being readable. */
+@media (max-width: 900px) {
+  .home-lead { grid-template-columns: minmax(0, 1fr); }
+  .home-lead .service-split,
+  .home-lead .kpis,
+  .home-lead .branch-grid { grid-template-columns: minmax(0, 1fr); }
+  .home-lead .trio .kpi-label { white-space: normal; }
 }

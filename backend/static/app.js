@@ -415,7 +415,14 @@ function setupScreen() {
     part("Comer en el local", totals.dine_in_total, totals.dine_in_count, "here");
     part("Para llevar", totals.takeaway_total, totals.takeaway_count, "togo");
     part("Total de mesas", totals.sold_total, totals.closed_count, "all");
-    box.insertBefore(split, kpis);
+    // The figures lead from the left; the branch tiles take the wide side.
+    const lead = document.createElement("div");
+    lead.className = "home-lead";
+    const figures = document.createElement("div");
+    figures.className = "stack";
+    figures.append(split, kpis);
+    lead.append(figures);
+    box.append(lead);
 
     const grid = node("div", "branch-grid");
     const best = Math.max(1, ...(data.branches || []).map((row) => row.sold_total || 0));
@@ -456,7 +463,7 @@ function setupScreen() {
       grid.append(tile);
     }
     if ((data.branches || []).length === 0) grid.append(node("p", "empty", "Todavía no hay sucursales activas."));
-    box.append(grid);
+    lead.append(grid);
   }
 
   function goHome() {
