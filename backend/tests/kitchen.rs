@@ -1435,3 +1435,53 @@ async fn each_branch_sets_how_long_is_too_long() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["late_minutes"], 45);
 }
+
+/// Taking away a plate takes its extras with it. Whatever the kitchen already
+/// had in hand must be announced, or a cook keeps cooking a cheese for a burger
+/// nobody will serve.
+#[tokio::test]
+async fn removing_a_plate_announces_the_extras_the_kitchen_was_cooking() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    let (status, made, _) = call(&app, "POST", &format!("/api/v1/companies/{company}/categories"), Some(&admin), Some(json!({"name": "Extras", "is_extra": true}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let make = |name: &'static str, category: &'static str| {
+        let (app, admin, company, branch) = (app.clone(), admin.clone(), company.clone(), branch.clone());
+        async move {
+            let (status, product, _) = call(&app, "POST", &format!("/api/v1/companies/{company}/products"), Some(&admin), Some(json!({"name": name, "category": category}))).await;
+            assert_eq!(status, StatusCode::CREATED, "{product}");
+            let id = product["id"].clone();
+            let (status, _, _) = call(&app, "POST", &format!("/api/v1/branches/{branch}/prices"), Some(&admin), Some(json!({"product_id": id, "amount": 2000}))).await;
+            assert_eq!(status, StatusCode::CREATED);
+            id
+        }
+    };
+    let burger = make("Burger", "Hamburguesas").await;
+    let cheese = make("Extra queso", "Extras").await;
+    let (_, bill, _) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 8"}))).await;
+    let bill_id = bill["id"].as_str().unwrap().to_string();
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill_id}/lines"), Some(&waiter), Some(json!({"product_id": burger, "quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, opened, _) = call(&app, "GET", &format!("/api/v1/bills/{bill_id}"), Some(&waiter), None).await;
+    let plate = opened["lines"][0]["id"].as_str().unwrap().to_string();
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill_id}/lines"), Some(&waiter), Some(json!({"product_id": cheese, "quantity": 1, "parent_line_id": plate}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill_id}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The waiter takes the burger off the bill: the cheese goes with it.
+    let (status, after, _) = call(&app, "POST", &format!("/api/v1/bills/{bill_id}/lines/{plate}/quantity"), Some(&waiter), Some(json!({"quantity": 0}))).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(after["lines"].as_array().unwrap().len(), 0, "{after}");
+
+    // Both are announced to the kitchen, the plate and what hung from it.
+    let (_, notices, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&cook), None).await;
+    let mut names: Vec<String> = notices.as_array().unwrap().iter().map(|row| row["name"].as_str().unwrap().to_string()).collect();
+    names.sort();
+    assert_eq!(names, vec!["Burger".to_string(), "Extra queso".to_string()], "{notices}");
+    // And nothing is left queued.
+    let (_, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    assert_eq!(lines.as_array().unwrap().len(), 0, "{lines}");
+}
+

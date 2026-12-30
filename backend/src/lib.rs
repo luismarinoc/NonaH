@@ -2120,8 +2120,8 @@ fn category_taken() -> Response {
 
 /// Categories with how many visible products each one holds.
 async fn category_rows(state: &AppState, company_id: Uuid, only: Option<Uuid>) -> Result<Vec<Value>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, (Uuid, String, bool, i64)>(
-        "SELECT c.id, c.name, c.needs_kitchen,
+    let rows = sqlx::query_as::<_, (Uuid, String, bool, bool, i64)>(
+        "SELECT c.id, c.name, c.needs_kitchen, c.is_extra,
                 (SELECT count(*) FROM products p
                  WHERE p.company_id = c.company_id AND p.category = c.name AND p.status = 'active')
          FROM product_categories c
@@ -2134,8 +2134,8 @@ async fn category_rows(state: &AppState, company_id: Uuid, only: Option<Uuid>) -
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, needs_kitchen, products)| {
-            json!({"id": id, "is_default": name == DEFAULT_CATEGORY, "name": name, "needs_kitchen": needs_kitchen, "products": products})
+        .map(|(id, name, needs_kitchen, is_extra, products)| {
+            json!({"id": id, "is_default": name == DEFAULT_CATEGORY, "name": name, "needs_kitchen": needs_kitchen, "is_extra": is_extra, "products": products})
         })
         .collect())
 }
@@ -2691,6 +2691,11 @@ async fn add_line(
     // anything. A plate under a plate, an extra under an extra, or a plate of
     // another table would all make the kitchen comanda a lie.
     let bad_parent = |message: &str| error_response(StatusCode::BAD_REQUEST, "INVALID_PARENT_LINE", message);
+    if is_extra && body.parent_line_id.is_none() {
+        // The screens draw an extra inside its plate: a loose one would be
+        // charged and never seen.
+        return bad_parent("An extra must name the plate it belongs to");
+    }
     if let Some(parent) = body.parent_line_id {
         if !is_extra {
             return bad_parent("Only an extra may hang from a plate");
@@ -2806,6 +2811,30 @@ async fn send_bill(
 }
 
 // Keep the notice in the same transaction as the disappearing units.
+/// Announces every extra the kitchen still has in hand for a plate that is
+/// about to disappear. The cascade would take them silently, and a cook would
+/// keep cooking a cheese for a burger nobody will serve. Call it before the
+/// delete, while the rows are still there.
+async fn void_extras_of(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    company_id: Uuid,
+    branch_id: Uuid,
+    bill_id: Uuid,
+    plate_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    let extras = sqlx::query_as::<_, (String, i32, String, i32)>(
+        "SELECT name, quantity, note, round FROM bill_lines
+         WHERE parent_line_id = $1 AND sent_at IS NOT NULL AND NOT ready AND needs_kitchen",
+    )
+    .bind(plate_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (name, quantity, note, round) in extras {
+        record_kitchen_void(tx, company_id, branch_id, bill_id, round, &name, quantity, &note).await?;
+    }
+    Ok(())
+}
+
 async fn record_kitchen_void(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
@@ -2885,6 +2914,11 @@ async fn remove_line(
     let Ok(Some((line_id, quantity, name, note, round, cooking))) = target else {
         return bill_summary(&state, bill_id, None).await;
     };
+    // The row is about to go, and the cascade takes its extras: announce what
+    // the kitchen still had in hand first.
+    if quantity == 1 && void_extras_of(&mut tx, company_id, branch_id, bill_id, line_id).await.is_err() {
+        return internal();
+    }
     let changed = if quantity == 1 {
         sqlx::query("DELETE FROM bill_lines WHERE id = $1")
             .bind(line_id)
@@ -2945,9 +2979,9 @@ async fn set_line_note(
     if status != "open" {
         return error_response(StatusCode::CONFLICT, "BILL_CLOSED", "Bill is not open");
     }
-    let line = sqlx::query_as::<_, (Uuid, i32, i32, String, String, i32, bool, bool)>(
+    let line = sqlx::query_as::<_, (Uuid, i32, i32, String, String, i32, bool, bool, Option<Uuid>)>(
         "SELECT bl.product_id, bl.unit_amount, bl.quantity, bl.note, bl.name, bl.round,
-                bl.sent_at IS NOT NULL, NOT bl.needs_kitchen
+                bl.sent_at IS NOT NULL, NOT bl.needs_kitchen, bl.parent_line_id
          FROM bill_lines bl
          WHERE bl.id = $1 AND bl.bill_id = $2 FOR UPDATE OF bl",
     )
@@ -2955,7 +2989,7 @@ async fn set_line_note(
     .bind(bill_id)
     .fetch_optional(&mut *tx)
     .await;
-    let Ok(Some((product_id, unit_amount, quantity, before, name, round, sent, exempt))) = line else {
+    let Ok(Some((product_id, unit_amount, quantity, before, name, round, sent, exempt, parent_line_id))) = line else {
         return not_found();
     };
     if before == note {
@@ -2963,10 +2997,14 @@ async fn set_line_note(
         return bill_summary(&state, bill_id, None).await;
     }
     let target_round = if sent && !exempt { draft_round } else { round };
+    // An identical extra on a different plate is not a twin: merging them would
+    // move one plate's charge onto another, and removing that plate would take
+    // both away.
     let twin = sqlx::query_scalar::<_, Uuid>(
         "SELECT id FROM bill_lines
          WHERE bill_id = $1 AND product_id = $2 AND unit_amount = $3 AND note = $4 AND id <> $5 AND round = $6
            AND needs_kitchen = $7 AND (sent_at IS NULL OR NOT $7)
+           AND parent_line_id IS NOT DISTINCT FROM $8
          FOR UPDATE",
     )
     .bind(bill_id)
@@ -2976,6 +3014,7 @@ async fn set_line_note(
     .bind(line_id)
     .bind(target_round)
     .bind(!exempt)
+    .bind(parent_line_id)
     .fetch_optional(&mut *tx)
     .await;
     let Ok(twin) = twin else {
@@ -2988,11 +3027,12 @@ async fn set_line_note(
                 .bind(quantity)
                 .execute(&mut *tx)
                 .await;
+            let announced = void_extras_of(&mut tx, company_id, branch_id, bill_id, line_id).await.is_ok();
             let removed = sqlx::query("DELETE FROM bill_lines WHERE id = $1")
                 .bind(line_id)
                 .execute(&mut *tx)
                 .await;
-            merged.is_ok() && removed.is_ok()
+            announced && merged.is_ok() && removed.is_ok()
         }
         None => sqlx::query("UPDATE bill_lines SET note = $2, ready = false, round = $3, sent_at = CASE WHEN $4 THEN sent_at ELSE NULL END WHERE id = $1")
             .bind(line_id)
@@ -3073,6 +3113,7 @@ async fn set_line_quantity(
         let rows = sqlx::query_as::<_, (Uuid, i32, i32, bool)>(
             "SELECT id, quantity, round, sent_at IS NOT NULL AND NOT ready FROM bill_lines
              WHERE bill_id = $1 AND product_id = $2 AND unit_amount = $3 AND note = $4 AND needs_kitchen
+               AND parent_line_id IS NOT DISTINCT FROM $6
              ORDER BY (sent_at IS NOT NULL), ready, (id <> $5), round DESC, id FOR UPDATE",
         )
         .bind(bill_id)
@@ -3080,6 +3121,7 @@ async fn set_line_quantity(
         .bind(unit_amount)
         .bind(&note)
         .bind(line_id)
+        .bind(parent_line_id)
         .fetch_all(&mut *tx)
         .await;
         let Ok(rows) = rows else { return internal() };
@@ -3095,6 +3137,9 @@ async fn set_line_quantity(
             for (id, quantity, line_round, is_cooking) in rows {
                 if remaining == 0 { break; }
                 let withdrawn = remaining.min(i64::from(quantity)) as i32;
+                if withdrawn == quantity && void_extras_of(&mut tx, company_id, branch_id, bill_id, id).await.is_err() {
+                    return internal();
+                }
                 let changed = if withdrawn == quantity {
                     sqlx::query("DELETE FROM bill_lines WHERE id = $1").bind(id).execute(&mut *tx).await
                 } else {

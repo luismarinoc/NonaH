@@ -784,6 +784,8 @@ function setupScreen() {
           <h2>Nueva categoría</h2>
           <p class="hint">Las categorías agrupan los productos de la carta en todas las sucursales.</p>
           <label>Nombre<input name="name" maxlength="40" required placeholder="Ej. Postres"></label>
+          <label class="check"><input type="checkbox" name="is_extra"> Son extras de un plato</label>
+          <p class="hint">Un extra no se pide solo: se agrega sobre una hamburguesa o un completo, y viaja con ella a la cocina.</p>
           <div class="sheet-actions"><button class="primary" type="submit">Agregar categoría</button></div>
           <p class="error"></p>
         </form>
@@ -792,7 +794,10 @@ function setupScreen() {
     form.onsubmit = async (event) => {
       event.preventDefault();
       try {
-        await api("POST", "/api/v1/companies/" + state.companyId + "/categories", { name: form.elements.name.value });
+        await api("POST", "/api/v1/companies/" + state.companyId + "/categories", {
+          name: form.elements.name.value,
+          is_extra: form.elements.is_extra.checked,
+        });
         form.reset();
         await loadCategories();
         showError({ message: "" });

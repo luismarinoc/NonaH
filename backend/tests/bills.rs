@@ -3063,3 +3063,81 @@ async fn an_extra_belongs_to_its_plate_and_leaves_with_it() {
     assert_eq!(empty["lines"].as_array().unwrap().len(), 0, "the extra left with its plate: {empty}");
     assert_eq!(empty["total"], 0);
 }
+
+/// An extra without a plate would be charged and never shown: the screen draws
+/// extras inside their plate. The API refuses it instead of hiding money.
+#[tokio::test]
+async fn an_extra_without_a_plate_is_refused() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "server").await;
+    let (status, made) = call(&app, "POST", &format!("/api/v1/companies/{company}/categories"), Some(&admin), Some(json!({"name": "Extras", "is_extra": true}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let cheese = product_in_category(&app, &admin, &company, &branch, "Cheese", 1200, "Extras").await;
+    let (_, opened) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 1"}))).await;
+    let bill = opened["id"].as_str().unwrap().to_string();
+    let (status, refused) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines"), Some(&waiter), Some(json!({"product_id": cheese, "quantity": 1}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let (_, after) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&waiter), None).await;
+    assert_eq!(after["total"], 0, "{after}");
+    assert_eq!(after["lines"].as_array().unwrap().len(), 0);
+}
+
+/// Two plates, each with the same extra. Touching one plate's extra must never
+/// move or remove the other plate's charge: the lines look identical and only
+/// the plate tells them apart.
+#[tokio::test]
+async fn changing_one_plates_extra_keeps_the_other_plates_charge() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let waiter = waiter(&app, &admin, &company, &branch, "server").await;
+    let (status, made) = call(&app, "POST", &format!("/api/v1/companies/{company}/categories"), Some(&admin), Some(json!({"name": "Extras", "is_extra": true}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let burger = product_in_category(&app, &admin, &company, &branch, "Burger", 11500, "Hamburguesas").await;
+    let cheese = product_in_category(&app, &admin, &company, &branch, "Cheese", 1200, "Extras").await;
+    let (_, opened) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 1"}))).await;
+    let bill = opened["id"].as_str().unwrap().to_string();
+    let path = format!("/api/v1/bills/{bill}/lines");
+    let mut plates = Vec::new();
+    for note in ["A", "B"] {
+        let (status, body) = call(&app, "POST", &path, Some(&waiter), Some(json!({"product_id": burger, "quantity": 1, "note": note}))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let plate = body["lines"].as_array().unwrap().iter().find(|line| line["note"] == note).unwrap()["id"].as_str().unwrap().to_string();
+        let (status, body) = call(&app, "POST", &path, Some(&waiter), Some(json!({"product_id": cheese, "quantity": 1, "parent_line_id": plate}))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        plates.push(plate);
+    }
+    let (_, before) = call(&app, "GET", &format!("/api/v1/bills/{bill}"), Some(&waiter), None).await;
+    assert_eq!(before["total"], 25400, "{before}");
+    let extra_of = |bill: &Value, plate: &str| {
+        bill["lines"].as_array().unwrap().iter().find(|line| line["parent_line_id"] == plate).map(|line| line["id"].as_str().unwrap().to_string())
+    };
+    let first = extra_of(&before, &plates[0]).expect("the first plate carries its extra");
+
+    // Taking the cheese off plate A leaves plate B's cheese alone.
+    let (status, after) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines/{first}/quantity"), Some(&waiter), Some(json!({"quantity": 0}))).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(after["total"], 24200, "the other plate lost its extra too: {after}");
+    assert!(extra_of(&after, &plates[1]).is_some(), "plate B kept its extra: {after}");
+    assert!(extra_of(&after, &plates[0]).is_none());
+
+    // Raising plate B's extra charges plate B, and leaves plate A without one.
+    let second = extra_of(&after, &plates[1]).unwrap();
+    let (status, raised) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines/{second}/quantity"), Some(&waiter), Some(json!({"quantity": 2}))).await;
+    assert_eq!(status, StatusCode::OK, "{raised}");
+    assert_eq!(raised["total"], 25400, "{raised}");
+    assert!(extra_of(&raised, &plates[0]).is_none(), "plate A was charged for plate B's extra: {raised}");
+
+    // A note on one plate's extra never swallows the other plate's.
+    let (status, noted) = call(&app, "POST", &format!("/api/v1/bills/{bill}/lines/{second}/note"), Some(&waiter), Some(json!({"note": "Doble"}))).await;
+    assert_eq!(status, StatusCode::OK, "{noted}");
+    assert_eq!(noted["total"], 25400, "{noted}");
+    assert!(extra_of(&noted, &plates[0]).is_none());
+}
+

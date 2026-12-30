@@ -1372,6 +1372,16 @@ fn the_builder_offers_the_extras_of_the_plate() {
     assert!(script.contains("if (!editing && removables.length === 0 && choices.length === 0 && !menuExtras.length)"));
 }
 
+/// A new category can be marked as holding extras, or the mark would exist only
+/// for the one the migration named.
+#[test]
+fn the_category_screen_can_mark_a_category_as_extras() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("name=\"is_extra\""));
+    assert!(script.contains("is_extra: form.elements.is_extra.checked,"));
+    assert!(script.contains("Son extras de un plato"));
+}
+
 #[test]
 fn the_rename_button_always_answers() {
     let script = include_str!("../static/app.js");
