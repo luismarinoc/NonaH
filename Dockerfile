@@ -26,7 +26,9 @@ RUN apt-get update \
 # Not root: a mistake inside the app should not own the container.
 RUN useradd --system --create-home --uid 10001 nonah
 WORKDIR /app
-COPY --from=build /src/backend/target/release/backend /app/backend
+# The binary lives apart from the data it serves: a file named /app/backend
+# would block the /app/backend/static directory the screens need.
+COPY --from=build /src/backend/target/release/backend /usr/local/bin/nonah
 # ServeDir reads the screens relative to the working directory.
 COPY backend/static /app/backend/static
 COPY backend/migrations /app/backend/migrations
@@ -41,4 +43,4 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:${PORT}/health" || exit 1
 
-CMD ["/app/backend"]
+CMD ["/usr/local/bin/nonah"]
