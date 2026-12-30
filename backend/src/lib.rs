@@ -4380,14 +4380,15 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap, Query(
         Ok(scope) => scope,
         Err(response) => return response,
     };
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, String, i32, String, String, i32, i32)>(
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, String, i32, String, String, i32, i32, Option<Uuid>)>(
         "SELECT bl.id, b.id, b.table_label, bl.name, bl.quantity, bl.note, b.service, bl.round,
-                GREATEST(0, floor(extract(epoch FROM (now() - bl.sent_at)) / 60))::integer
+                GREATEST(0, floor(extract(epoch FROM (now() - bl.sent_at)) / 60))::integer,
+                bl.parent_line_id
          FROM bills b
          JOIN bill_lines bl ON bl.bill_id = b.id
          WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'open' AND bl.sent_at IS NOT NULL AND bl.ready = false
            AND bl.needs_kitchen
-         ORDER BY bl.sent_at, b.id, bl.name, bl.note, bl.id",
+         ORDER BY bl.sent_at, b.id, COALESCE(bl.parent_line_id, bl.id), (bl.parent_line_id IS NOT NULL), bl.name, bl.note, bl.id",
     )
     .bind(company_id)
     .bind(branch_id)
@@ -4396,7 +4397,7 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap, Query(
     let Ok(rows) = rows else {
         return internal();
     };
-    Json(json!(rows.iter().map(|(line_id, bill_id, table_label, name, quantity, note, service, round, minutes_waiting)| json!({
+    Json(json!(rows.iter().map(|(line_id, bill_id, table_label, name, quantity, note, service, round, minutes_waiting, parent_line_id)| json!({
         "id": line_id,
         "bill_id": bill_id,
         "table_label": table_label,
@@ -4405,7 +4406,8 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap, Query(
         "quantity": quantity,
         "note": note,
         "round": round,
-        "minutes_waiting": minutes_waiting
+        "minutes_waiting": minutes_waiting,
+        "parent_line_id": parent_line_id
     })).collect::<Vec<_>>()))
     .into_response()
 }
@@ -4442,9 +4444,12 @@ async fn finish_lines(state: &AppState, headers: &HeaderMap, line_ids: &[Uuid]) 
     if !kitchen_authorized(state, actor.user_id, company_id, branch_id).await {
         return Err(forbidden());
     }
+    // A plate is finished with its extras: a cheese is not cooked apart from
+    // its burger, and leaving it behind would hold the comanda open forever.
     let updated = sqlx::query(
         "UPDATE bill_lines SET ready = true, pickup_since = now()
-         WHERE id = ANY($1) AND ready = false AND sent_at IS NOT NULL AND bill_id IN (
+         WHERE (id = ANY($1) OR parent_line_id = ANY($1))
+           AND ready = false AND sent_at IS NOT NULL AND bill_id IN (
             SELECT id FROM bills
             WHERE company_id = $2 AND branch_id = $3 AND status = 'open'
          )",

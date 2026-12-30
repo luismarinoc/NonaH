@@ -17,8 +17,8 @@ Today an extra is just another product. In the kitchen it is sorted by name, so 
 
 - T1 [S5, S6] parent — migration: `product_categories.is_extra`, `bill_lines.parent_line_id` with `ON DELETE CASCADE`. RED first.
 - T2 [S3, S8] parent — API: adding a line may name its parent; removing a plate removes its extras; the bill answer carries the tree.
-- T3 [S3] parent — waiter screen: "Agregar extra" on a plate, extras listed under it.
-- T4 [S4, S7] parent — kitchen screen: the extra under its plate, one "Listo" for both.
+- T3 [S3, done] parent — waiter screen: "Agregar extra" on a plate, extras listed under it.
+- T4 [S4, S7, done] parent — kitchen screen: the extra under its plate, one "Listo" for both.
 - T5 parent — independent verification: money must not move, and an extra must never be charged twice or lost.
 
 ## Log
@@ -29,4 +29,7 @@ Today an extra is just another product. In the kitchen it is sorted by name, so 
 - S9. User, verbatim: «Necesito que solo sea una marca. Quita la palabra "demora". No quiero un texto o algo que simbolice eso. Solo quiero la marca.» The late band is a colour and nothing else, thinner, with a name only for screen readers.
 - S10. User, verbatim: «Necesito otra marca. Puede ser un puntico en la parte de arriba, dentro, que me indique que no ha sido enviado a la cocina.» One small dot on the table card, from `unsent` on `/api/v1/bills/open`.
 - S11. User, verbatim: «en los productos que no tienen el botón Agregar y que se agregan apenas los presionas, aparezca un mensaje [...] Algo pequeño que diga: "Se adicionó algo".» A short toast naming the product.
+- S12. User, verbatim: «cuando le agrego los extras, no quedan asociados al producto. Aparece como un ítem solo.» The kitchen now draws the extra under its plate; the plate's "Listo" finishes both.
+- S13. User, on seeing one table twice in the kitchen, then choosing from the offered options: each send stays its own comanda, with its own wait, as before.
+- L4. A `const note` inside the builder handler shadowed the textarea of the same name and froze "Agregar" in the temporal dead zone. Found in the browser, fixed, pinned by a test.
 

@@ -1273,6 +1273,67 @@ async fn food_corrected_after_ready_is_no_longer_announced() {
     assert_eq!(told, json!([]));
 }
 
+/// An extra is part of a plate: the kitchen reads it under the plate, and one
+/// "Listo" on the plate finishes both. An extra never carries a button of its
+/// own, because a cheese is not finished separately from its burger.
+#[tokio::test]
+async fn the_kitchen_reads_an_extra_under_its_plate() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    let (status, category, _) = call(&app, "POST", &format!("/api/v1/companies/{company}/categories"), Some(&admin), Some(json!({"name": "Extras", "is_extra": true}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{category}");
+    let make = |name: &'static str, category: &'static str, price: i64| {
+        let (app, admin, company, branch) = (app.clone(), admin.clone(), company.clone(), branch.clone());
+        async move {
+            let (status, product, _) = call(&app, "POST", &format!("/api/v1/companies/{company}/products"), Some(&admin), Some(json!({"name": name, "category": category}))).await;
+            assert_eq!(status, StatusCode::CREATED, "{product}");
+            let id = product["id"].clone();
+            let (status, _, _) = call(&app, "POST", &format!("/api/v1/branches/{branch}/prices"), Some(&admin), Some(json!({"product_id": id, "amount": price}))).await;
+            assert_eq!(status, StatusCode::CREATED);
+            id
+        }
+    };
+    let burger = make("Burger", "Hamburguesas", 11500).await;
+    let cheese = make("Extra queso", "Extras", 1200).await;
+
+    let (status, bill, _) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 8", "service": "dine_in"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{bill}");
+    let bill_id = bill["id"].as_str().unwrap().to_string();
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill_id}/lines"), Some(&waiter), Some(json!({"product_id": burger, "quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, opened, _) = call(&app, "GET", &format!("/api/v1/bills/{bill_id}"), Some(&waiter), None).await;
+    let plate = opened["lines"][0]["id"].as_str().unwrap().to_string();
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill_id}/lines"), Some(&waiter), Some(json!({"product_id": cheese, "quantity": 1, "parent_line_id": plate}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill_id}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The comanda names the plate, and the extra points at it.
+    let (_, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    let rows = lines.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{lines}");
+    let dish = rows.iter().find(|row| row["name"] == "Burger").expect("the plate");
+    let extra = rows.iter().find(|row| row["name"] == "Extra queso").expect("the extra");
+    assert_eq!(dish["parent_line_id"], Value::Null);
+    assert_eq!(extra["parent_line_id"], plate, "the extra names its plate");
+
+    // One "Listo" on the plate finishes the extra with it.
+    let (status, done, _) = call(&app, "POST", &format!("/api/v1/kitchen/lines/{plate}/ready"), Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let (_, left, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    assert_eq!(left.as_array().unwrap().len(), 0, "the extra stayed behind: {left}");
+}
+
+#[test]
+fn the_kitchen_draws_an_extra_under_its_plate() {
+    let script = include_str!("../static/kitchen.js");
+    let style = include_str!("../static/kitchen.css");
+    assert!(script.contains("if (line.parent_line_id) continue;"), "extras are drawn under their plate");
+    assert!(script.contains("extras.className = \"line-extras\""));
+    assert!(style.contains(".comanda .line-extras {"));
+}
+
 #[tokio::test]
 async fn the_cook_finishes_a_whole_comanda_at_once() {
     let _guard = lock().lock().await;

@@ -286,6 +286,8 @@ async function refresh() {
         group = { node, items, ids: [] };
         groups.set(key, group);
       }
+      // An extra is drawn inside its plate, below it.
+      if (line.parent_line_id) continue;
       const row = document.createElement("li");
       const item = document.createElement("span");
       item.className = "item";
@@ -296,6 +298,18 @@ async function refresh() {
       done.onclick = () => finish("/api/v1/kitchen/lines/" + line.id + "/ready");
       row.append(item);
       if (!watching) row.append(done);
+      // What this plate carries. The plate's own "Listo" finishes them too.
+      const mine = lines.filter((entry) => entry.parent_line_id === line.id);
+      if (mine.length) {
+        const extras = document.createElement("div");
+        extras.className = "line-extras";
+        for (const extra of mine) {
+          const one = document.createElement("span");
+          one.textContent = "+ " + (extra.quantity > 1 ? extra.quantity + " × " : "") + extra.name;
+          extras.append(one);
+        }
+        row.append(extras);
+      }
       group.items.append(row);
       group.ids.push(line.id);
     }

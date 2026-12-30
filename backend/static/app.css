@@ -1072,3 +1072,9 @@ button:active:not(:disabled) { transform: translateY(1px) scale(0.99); }
 }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
 @media (prefers-reduced-motion: reduce) { .toast { transition: none; } }
+
+/* The extras of a plate, apart from the "Sin ..." chips: those take away,
+   these add. */
+.builder-extras { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; width: 100%; margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--line); }
+.builder-extras .kpi-label { margin-right: 0.2rem; }
+.chip.extra-chip.on { background: var(--ok-text); border-color: var(--ok-text); color: #fff; }

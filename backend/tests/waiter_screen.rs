@@ -1352,6 +1352,26 @@ fn a_table_with_unsent_food_wears_a_dot_and_adding_says_so() {
     assert!(style.contains(".toast {"));
 }
 
+/// Extras are chosen where the plate is built, next to "Sin tocino": that is
+/// where a waiter thinks of them. They are still added to the plate, not to the
+/// bill, so the kitchen reads them under it.
+#[test]
+fn the_builder_offers_the_extras_of_the_plate() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("const wantedExtras = new Set();"));
+    assert!(script.contains("chip.textContent = \"+ \" + extra.name;"));
+    // The plate is added first, then what hangs from it.
+    // `note` already names the textarea here: redeclaring it froze the handler.
+    assert!(script.contains("const plate = await addProduct(item, written);"));
+    assert!(!script.contains("const note = parts.join"), "the shadowed name is gone");
+    assert!(script.contains("const chosenExtras = [...wantedExtras];"));
+    assert!(script.contains("for (const extra of chosenExtras)"));
+    assert!(script.contains("parent_line_id: plate.id"));
+    // A plate with no removable ingredient still opens the builder when the
+    // menu has extras: otherwise one tap adds it and the extras are lost.
+    assert!(script.contains("if (!editing && removables.length === 0 && choices.length === 0 && !menuExtras.length)"));
+}
+
 #[test]
 fn the_rename_button_always_answers() {
     let script = include_str!("../static/app.js");

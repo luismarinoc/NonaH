@@ -132,3 +132,7 @@ button:active:not(:disabled) { transform: translateY(1px) scale(0.99); }
 /* The minutes are read as a column across the screen. */
 .waiting, .turn { font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+
+/* What a plate carries: under it, indented, with no button of its own. The
+   plate's "Listo" finishes them together. */
+.comanda .line-extras { display: grid; gap: 0.1rem; flex-basis: 100%; margin: 0.2rem 0 0 1rem; padding-left: 0.6rem; border-left: 3px solid var(--line-strong); font-size: 1rem; font-weight: 700; }

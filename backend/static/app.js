@@ -1840,6 +1840,13 @@ function waiterBranch(me) {
   return (me.context && me.context.branch_name) || "";
 }
 
+// Whether a product reaches the kitchen. Drinks are settled on the spot, so
+// they carry no extras and no comanda.
+function needsKitchen(item) {
+  return !DRINK_CATEGORIES.has((item.category || "").toLowerCase());
+}
+const DRINK_CATEGORIES = new Set(["bebidas"]);
+
 // A short, quiet confirmation of something that already happened. It never
 // asks for a tap and never covers the controls.
 let toastTimer = null;
@@ -2029,8 +2036,12 @@ async function floor(options = {}) {
   function openBuilder(item, button, editing) {
     const removables = splitList(item.removables);
     const choices = splitList(item.choices);
+    // The extras this plate may carry. A plate that goes to the kitchen can be
+    // completed; a drink or an extra itself cannot.
+    const menuExtras = item.is_extra || !needsKitchen(item) ? [] : catalog.filter((entry) => entry.is_extra);
+    const wantedExtras = new Set();
     const current = editing ? String(editing.note || "").split(",").map((part) => part.trim()).filter(Boolean) : [];
-    if (!editing && removables.length === 0 && choices.length === 0) {
+    if (!editing && removables.length === 0 && choices.length === 0 && !menuExtras.length) {
       closeBuilder();
       addProduct(item, "");
       return;
@@ -2081,6 +2092,28 @@ async function floor(options = {}) {
       };
       builder.append(chip);
     }
+    // Extras read apart from the "Sin ..." chips: those take away, these add.
+    if (!editing && menuExtras.length) {
+      const strip = document.createElement("div");
+      strip.className = "builder-extras";
+      const label = document.createElement("span");
+      label.className = "kpi-label";
+      label.textContent = "Extras";
+      strip.append(label);
+      for (const extra of menuExtras) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "chip extra-chip";
+        chip.textContent = "+ " + extra.name;
+        chip.onclick = () => {
+          if (wantedExtras.has(extra)) wantedExtras.delete(extra);
+          else wantedExtras.add(extra);
+          chip.classList.toggle("on");
+        };
+        strip.append(chip);
+      }
+      builder.append(strip);
+    }
     const add = document.createElement("button");
     add.type = "button";
     add.className = "add";
@@ -2103,8 +2136,28 @@ async function floor(options = {}) {
         }
         return;
       }
-      addProduct(item, parts.join(", "));
+      const written = parts.join(", ");
+      const chosenExtras = [...wantedExtras];
       closeBuilder();
+      const plate = await addProduct(item, written);
+      if (!plate) return;
+      for (const extra of chosenExtras) {
+        try {
+          await api("POST", "/api/v1/bills/" + bill.id + "/lines", {
+            product_id: extra.id,
+            quantity: 1,
+            parent_line_id: plate.id,
+          });
+        } catch (error) {
+          showError(error);
+          break;
+        }
+      }
+      if (chosenExtras.length) {
+        bill = await api("GET", "/api/v1/bills/" + bill.id);
+        renderBill();
+        await renderOpen();
+      }
     };
     builder.append(add);
     if (editing) {
@@ -2117,10 +2170,12 @@ async function floor(options = {}) {
       builder.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }
+  // Adds one product and answers with the line it became, so an extra can hang
+  // from it. Null means nothing was added.
   async function addProduct(item, note) {
     if (!hasTable()) {
       askForTable();
-      return;
+      return null;
     }
     try {
       await api("POST", `/api/v1/bills/${bill.id}/lines`, { product_id: item.id, quantity: 1, note });
@@ -2131,8 +2186,12 @@ async function floor(options = {}) {
       bill = await api("GET", `/api/v1/bills/${bill.id}`);
       renderBill();
       await renderOpen();
+      return (bill.lines || []).find(
+        (line) => line.product_id === item.id && (line.note || "") === (note || "") && !line.parent_line_id,
+      ) || null;
     } catch (error) {
       showError(error);
+      return null;
     }
   }
   function renderCategories() {
