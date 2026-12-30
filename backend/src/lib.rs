@@ -4150,8 +4150,11 @@ async fn open_bills(State(state): State<AppState>, headers: HeaderMap, Query(que
         Ok(scope) => scope,
         Err(response) => return response,
     };
-    // The admin sees every open table of the branch; a waiter only their own.
-    let only_owner = if actor.is_platform_admin { None } else { Some(actor.user_id) };
+    // The admin and the branch supervisor see every open table of the branch;
+    // a waiter sees only their own.
+    let watches_branch = actor.is_platform_admin
+        || has_branch_role(&state, actor.user_id, company_id, branch_id, "supervisor").await;
+    let only_owner = if watches_branch { None } else { Some(actor.user_id) };
     let rows = sqlx::query_as::<_, OpenBill>(
         "SELECT b.id, b.table_label, b.service, u.username AS waiter, COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total,
                 floor(extract(epoch FROM now() - b.created_at) / 60)::int AS minutes_open
@@ -4251,6 +4254,26 @@ async fn dismiss_kitchen_void(
     }
 }
 
+/// Whether someone holds a given role in a branch right now. One place, so a
+/// screen and the action behind it can ask different questions about the same
+/// person: a supervisor watches, a cook works.
+async fn has_branch_role(state: &AppState, user_id: Uuid, company_id: Uuid, branch_id: Uuid, role: &str) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+            SELECT 1 FROM user_branches
+            WHERE user_id = $1 AND company_id = $2 AND branch_id = $3
+              AND role = $4 AND status = 'active'
+         )",
+    )
+    .bind(user_id)
+    .bind(company_id)
+    .bind(branch_id)
+    .bind(role)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false)
+}
+
 async fn kitchen_authorized(state: &AppState, user_id: Uuid, company_id: Uuid, branch_id: Uuid) -> bool {
     sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(
@@ -4277,7 +4300,11 @@ async fn kitchen_view_scope(state: &AppState, actor: &Actor, requested: Option<U
     let Some((company_id, branch_id)) = live_context(state, actor).await else {
         return Err(forbidden());
     };
-    if !kitchen_authorized(state, actor.user_id, company_id, branch_id).await {
+    // A supervisor watches the same screen; the actions behind it stay with the
+    // cook and ask kitchen_authorized on their own.
+    let may_watch = kitchen_authorized(state, actor.user_id, company_id, branch_id).await
+        || has_branch_role(state, actor.user_id, company_id, branch_id, "supervisor").await;
+    if !may_watch {
         return Err(forbidden());
     }
     Ok((company_id, branch_id))
@@ -4454,6 +4481,12 @@ async fn todays_bills(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let Some((company_id, branch_id)) = live_context(&state, &actor).await else {
         return revoked();
     };
+    // The branch supervisor reads the whole day; a waiter reads their own.
+    let only_owner = if has_branch_role(&state, actor.user_id, company_id, branch_id, "supervisor").await {
+        None
+    } else {
+        Some(actor.user_id)
+    };
     let rows = sqlx::query_as::<_, ClosedBill>(
         "SELECT b.id, b.table_label, b.operation_number, b.service,
                 floor(extract(epoch FROM b.closed_at - b.created_at) / 60)::int AS duration_minutes,
@@ -4464,14 +4497,14 @@ async fn todays_bills(State(state): State<AppState>, headers: HeaderMap) -> Resp
          FROM bills b
          JOIN branches br ON br.id = b.branch_id
          LEFT JOIN bill_lines bl ON bl.bill_id = b.id
-         WHERE b.company_id = $1 AND b.branch_id = $2 AND b.created_by = $3 AND b.status = 'closed'
+         WHERE b.company_id = $1 AND b.branch_id = $2 AND ($3::uuid IS NULL OR b.created_by = $3) AND b.status = 'closed'
            AND (b.closed_at AT TIME ZONE br.timezone)::date = (now() AT TIME ZONE br.timezone)::date
          GROUP BY b.id, br.timezone
          ORDER BY b.closed_at DESC",
     )
     .bind(company_id)
     .bind(branch_id)
-    .bind(actor.user_id)
+    .bind(only_owner)
     .bind(WAITER_REOPEN_MINUTES)
     .fetch_all(&state.pool)
     .await;

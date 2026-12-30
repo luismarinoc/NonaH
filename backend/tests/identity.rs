@@ -820,3 +820,100 @@ async fn assignment_id(app: &axum::Router, admin: &str, username: &str, branch: 
     assert_eq!(status, StatusCode::OK, "{body}");
     body["id"].as_str().unwrap().to_string()
 }
+
+/// A supervisor watches their branch and touches nothing: every open table,
+/// the kitchen screen and the day's closed bills, but no kitchen action and no
+/// company-level screen. A waiter still sees only their own tables.
+#[tokio::test]
+async fn a_supervisor_watches_the_branch_and_touches_nothing() {
+    let _guard = lock().lock().await;
+    let (app, _) = app(test_config()).await;
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "E01").await;
+    let branch = create_branch(&app, &admin, &company, "S01").await;
+    let waiter = create_staff(&app, &admin, &company, &branch, "server", "waiter").await;
+    let other = create_staff(&app, &admin, &company, &branch, "other", "waiter").await;
+    let cook = create_staff(&app, &admin, &company, &branch, "cook", "kitchen").await;
+    let boss = create_staff(&app, &admin, &company, &branch, "boss", "supervisor").await;
+
+    // One product on the menu, so a table can carry food.
+    let (status, product, _) = call(&app, "POST", &format!("/api/v1/companies/{company}/products"), Some(&admin), Some(json!({"name": "Soup"}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{product}");
+    let (status, priced, _) = call(&app, "POST", &format!("/api/v1/branches/{branch}/prices"), Some(&admin), Some(json!({"product_id": product["id"], "amount": 2500}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{priced}");
+
+    // One table each, with food on it, so "every table" and "only mine" differ.
+    let open_table = |who: String, label: &'static str, product: Value| {
+        let app = app.clone();
+        async move {
+            let (status, bill, _) = call(&app, "POST", "/api/v1/bills", Some(&who), Some(json!({"table_label": label, "service": "dine_in"}))).await;
+            assert_eq!(status, StatusCode::CREATED, "{bill}");
+            let id = bill["id"].as_str().unwrap().to_string();
+            let (status, line, _) = call(&app, "POST", &format!("/api/v1/bills/{id}/lines"), Some(&who), Some(json!({"product_id": product, "quantity": 1}))).await;
+            assert_eq!(status, StatusCode::OK, "{line}");
+            id
+        }
+    };
+    let mine = open_table(waiter.clone(), "Mesa 1", product["id"].clone()).await;
+    let theirs = open_table(other.clone(), "Mesa 2", product["id"].clone()).await;
+
+    // S2: the supervisor sees both, the waiter only their own.
+    let open_for = |who: String| {
+        let app = app.clone();
+        async move {
+            let (status, body, _) = call(&app, "GET", "/api/v1/bills/open", Some(&who), None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let mut names: Vec<String> = body.as_array().unwrap().iter().map(|row| row["table_label"].as_str().unwrap().to_string()).collect();
+            names.sort();
+            names
+        }
+    };
+    assert_eq!(open_for(boss.clone()).await, vec!["Mesa 1".to_string(), "Mesa 2".to_string()]);
+    assert_eq!(open_for(waiter.clone()).await, vec!["Mesa 1".to_string()]);
+    assert_eq!(open_for(other.clone()).await, vec!["Mesa 2".to_string()]);
+
+    // S3: the kitchen screen opens, and every kitchen action is refused.
+    let (status, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&boss), None).await;
+    assert_eq!(status, StatusCode::OK, "{lines}");
+    let (status, voids, _) = call(&app, "GET", "/api/v1/kitchen/voids", Some(&boss), None).await;
+    assert_eq!(status, StatusCode::OK, "{voids}");
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{mine}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, queued, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    let line = queued[0]["id"].as_str().unwrap().to_string();
+    for (method, path, body) in [
+        ("POST", format!("/api/v1/kitchen/lines/{line}/ready"), None),
+        ("POST", "/api/v1/kitchen/ready".to_string(), Some(json!({"line_ids": [line]}))),
+    ] {
+        let (status, refused, _) = call(&app, method, &path, Some(&boss), body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path} was allowed: {refused}");
+    }
+    // And the cook can still do it.
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/kitchen/lines/{line}/ready"), Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // S4: the day shows the branch, not one waiter.
+    let (status, sent, _) = call(&app, "POST", &format!("/api/v1/bills/{theirs}/send"), Some(&other), None).await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{theirs}/close"), Some(&other), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, day, _) = call(&app, "GET", "/api/v1/bills/today", Some(&boss), None).await;
+    assert_eq!(status, StatusCode::OK, "{day}");
+    assert_eq!(day.as_array().unwrap().len(), 1, "{day}");
+    assert_eq!(day[0]["table_label"], "Mesa 2");
+    // S6: the waiter who did not close it still sees none.
+    let (_, none, _) = call(&app, "GET", "/api/v1/bills/today", Some(&waiter), None).await;
+    assert_eq!(none.as_array().unwrap().len(), 0, "{none}");
+
+    // S5: nothing at company level opens for a supervisor.
+    for (method, path, body) in [
+        ("GET", format!("/api/v1/companies/{company}/products"), None),
+        ("POST", format!("/api/v1/companies/{company}/products"), Some(json!({"name": "X", "category": "Otros"}))),
+        ("GET", "/api/v1/users".to_string(), None),
+        ("POST", format!("/api/v1/companies/{company}/branches"), Some(json!({"code": "S09", "name": "S09", "timezone": "America/Santiago"}))),
+        ("POST", format!("/api/v1/branches/{branch}"), Some(json!({"code": "S01", "name": "Renamed"}))),
+    ] {
+        let (status, body, _) = call(&app, method, &path, Some(&boss), body).await;
+        assert!(status.is_client_error(), "{path} was allowed: {body}");
+    }
+}
