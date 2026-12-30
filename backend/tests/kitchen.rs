@@ -1329,7 +1329,12 @@ async fn the_kitchen_reads_an_extra_under_its_plate() {
 fn the_kitchen_draws_an_extra_under_its_plate() {
     let script = include_str!("../static/kitchen.js");
     let style = include_str!("../static/kitchen.css");
-    assert!(script.contains("if (line.parent_line_id) continue;"), "extras are drawn under their plate");
+    // An extra is drawn under its plate only when the plate is on this very
+    // comanda. A plate already finished, or sent in an earlier round, leaves
+    // the extra to stand on its own line naming the plate it completes.
+    assert!(script.contains("const here = lines.some((entry) => entry.id === line.parent_line_id && entry.bill_id === line.bill_id && entry.round === line.round);"));
+    assert!(script.contains("if (line.parent_line_id && here) continue;"), "extras are drawn under their plate");
+    assert!(script.contains("\"para \" + line.parent_name"), "an orphan extra names its plate");
     assert!(script.contains("extras.className = \"line-extras\""));
     assert!(style.contains(".comanda .line-extras {"));
 }
@@ -1483,5 +1488,54 @@ async fn removing_a_plate_announces_the_extras_the_kitchen_was_cooking() {
     // And nothing is left queued.
     let (_, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
     assert_eq!(lines.as_array().unwrap().len(), 0, "{lines}");
+}
+
+/// An extra ordered after its plate was already cooked must still reach the
+/// cook: it arrives in a round of its own, naming the plate it completes.
+#[tokio::test]
+async fn an_extra_for_a_finished_plate_still_reaches_the_cook() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let (admin, company, branch, waiter, cook) = round_fixture(&app).await;
+    let (status, made, _) = call(&app, "POST", &format!("/api/v1/companies/{company}/categories"), Some(&admin), Some(json!({"name": "Extras", "is_extra": true}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let make = |name: &'static str, category: &'static str| {
+        let (app, admin, company, branch) = (app.clone(), admin.clone(), company.clone(), branch.clone());
+        async move {
+            let (status, product, _) = call(&app, "POST", &format!("/api/v1/companies/{company}/products"), Some(&admin), Some(json!({"name": name, "category": category}))).await;
+            assert_eq!(status, StatusCode::CREATED, "{product}");
+            let id = product["id"].clone();
+            let (status, _, _) = call(&app, "POST", &format!("/api/v1/branches/{branch}/prices"), Some(&admin), Some(json!({"product_id": id, "amount": 2000}))).await;
+            assert_eq!(status, StatusCode::CREATED);
+            id
+        }
+    };
+    let burger = make("Burger", "Hamburguesas").await;
+    let cheese = make("Extra queso", "Extras").await;
+    let (_, bill, _) = call(&app, "POST", "/api/v1/bills", Some(&waiter), Some(json!({"table_label": "Mesa 8"}))).await;
+    let bill_id = bill["id"].as_str().unwrap().to_string();
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill_id}/lines"), Some(&waiter), Some(json!({"product_id": burger, "quantity": 1}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, opened, _) = call(&app, "GET", &format!("/api/v1/bills/{bill_id}"), Some(&waiter), None).await;
+    let plate = opened["lines"][0]["id"].as_str().unwrap().to_string();
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill_id}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/kitchen/lines/{plate}/ready"), Some(&cook), None).await;
+    assert_eq!(status, StatusCode::OK, "the burger is cooked");
+
+    // The table asks for cheese on that burger, afterwards.
+    let (status, added, _) = call(&app, "POST", &format!("/api/v1/bills/{bill_id}/lines"), Some(&waiter), Some(json!({"product_id": cheese, "quantity": 1, "parent_line_id": plate}))).await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    let (status, _, _) = call(&app, "POST", &format!("/api/v1/bills/{bill_id}/send"), Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The cook sees it, and knows which plate it completes.
+    let (_, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&cook), None).await;
+    let rows = lines.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{lines}");
+    assert_eq!(rows[0]["name"], "Extra queso");
+    assert_eq!(rows[0]["parent_line_id"], plate);
+    assert_eq!(rows[0]["parent_name"], "Burger", "the comanda names the plate: {lines}");
+    assert_eq!(rows[0]["round"], 2);
 }
 

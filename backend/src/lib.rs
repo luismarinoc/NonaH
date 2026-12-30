@@ -4425,12 +4425,13 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap, Query(
         Ok(scope) => scope,
         Err(response) => return response,
     };
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, String, i32, String, String, i32, i32, Option<Uuid>)>(
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, String, i32, String, String, i32, i32, Option<Uuid>, Option<String>)>(
         "SELECT bl.id, b.id, b.table_label, bl.name, bl.quantity, bl.note, b.service, bl.round,
                 GREATEST(0, floor(extract(epoch FROM (now() - bl.sent_at)) / 60))::integer,
-                bl.parent_line_id
+                bl.parent_line_id, parent.name
          FROM bills b
          JOIN bill_lines bl ON bl.bill_id = b.id
+         LEFT JOIN bill_lines parent ON parent.id = bl.parent_line_id
          WHERE b.company_id = $1 AND b.branch_id = $2 AND b.status = 'open' AND bl.sent_at IS NOT NULL AND bl.ready = false
            AND bl.needs_kitchen
          ORDER BY bl.sent_at, b.id, COALESCE(bl.parent_line_id, bl.id), (bl.parent_line_id IS NOT NULL), bl.name, bl.note, bl.id",
@@ -4442,7 +4443,7 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap, Query(
     let Ok(rows) = rows else {
         return internal();
     };
-    Json(json!(rows.iter().map(|(line_id, bill_id, table_label, name, quantity, note, service, round, minutes_waiting, parent_line_id)| json!({
+    Json(json!(rows.iter().map(|(line_id, bill_id, table_label, name, quantity, note, service, round, minutes_waiting, parent_line_id, parent_name)| json!({
         "id": line_id,
         "bill_id": bill_id,
         "table_label": table_label,
@@ -4452,7 +4453,8 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap, Query(
         "note": note,
         "round": round,
         "minutes_waiting": minutes_waiting,
-        "parent_line_id": parent_line_id
+        "parent_line_id": parent_line_id,
+        "parent_name": parent_name
     })).collect::<Vec<_>>()))
     .into_response()
 }

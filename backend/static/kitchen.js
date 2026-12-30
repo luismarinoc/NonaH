@@ -286,12 +286,16 @@ async function refresh() {
         group = { node, items, ids: [] };
         groups.set(key, group);
       }
-      // An extra is drawn inside its plate, below it.
-      if (line.parent_line_id) continue;
+      // An extra is drawn inside its plate when the plate is on this very
+      // comanda. Ordered after the plate was cooked, or in an earlier round, it
+      // stands on its own line naming the plate it completes.
+      const here = lines.some((entry) => entry.id === line.parent_line_id && entry.bill_id === line.bill_id && entry.round === line.round);
+      if (line.parent_line_id && here) continue;
       const row = document.createElement("li");
       const item = document.createElement("span");
       item.className = "item";
-      item.textContent = line.quantity + " × " + line.name + (line.note ? " (" + line.note + ")" : "");
+      const belongs = line.parent_line_id && line.parent_name ? " · " + "para " + line.parent_name : "";
+      item.textContent = line.quantity + " × " + line.name + (line.note ? " (" + line.note + ")" : "") + belongs;
       const done = document.createElement("button");
       done.type = "button";
       done.textContent = "Listo";
@@ -299,7 +303,7 @@ async function refresh() {
       row.append(item);
       if (!watching) row.append(done);
       // What this plate carries. The plate's own "Listo" finishes them too.
-      const mine = lines.filter((entry) => entry.parent_line_id === line.id);
+      const mine = lines.filter((entry) => entry.parent_line_id === line.id && entry.round === line.round);
       if (mine.length) {
         const extras = document.createElement("div");
         extras.className = "line-extras";
