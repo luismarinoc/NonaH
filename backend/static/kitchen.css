@@ -108,13 +108,13 @@ li { background: var(--ink-950); border-color: var(--line); box-shadow: 0 1px 2p
 
 /* An hour and a half waiting, shown exactly as a waiter already sees it on a
    table: the same band, the same border, so the house has one language. */
-.comanda.late { position: relative; border: 2px solid var(--accent); padding-top: 1.55rem; }
+.comanda.late { position: relative; border: 2px solid var(--accent); padding-top: 1.2rem; }
 .comanda.late .late-flag {
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  padding: 0.12rem 0.5rem;
+  height: 0.5rem;
   border-radius: 0.6rem 0.6rem 0 0;
   background: var(--accent);
   color: var(--on-accent);

@@ -26,3 +26,7 @@ Today an extra is just another product. In the kitchen it is sorted by name, so 
 - L1. User, verbatim: «Hay algo que me acabo de dar cuenta que está mal. Los extras son como complementos de la hamburguesa o el completo. Entonces, no lo cambies como se pide, pero la orden del cocinero sí debería estar junta. No sé si me entiende. Antes de cambiar, dime qué piensas.»
 - L2. User, verbatim: «Retomemos el tema. ¿Qué es lo que yo necesito? La persona, si pide extra, que se vaya en la misma orden de la hamburguesa, dependiendo qué es, porque los extras están asociados a un plato como la hamburguesa o el completo.»
 - L3. Decided by the assistant and told to the user: the extra mark lives on the category; removing a plate removes its extras; an extra added after the plate was sent travels in the new round naming its plate.
+- S9. User, verbatim: «Necesito que solo sea una marca. Quita la palabra "demora". No quiero un texto o algo que simbolice eso. Solo quiero la marca.» The late band is a colour and nothing else, thinner, with a name only for screen readers.
+- S10. User, verbatim: «Necesito otra marca. Puede ser un puntico en la parte de arriba, dentro, que me indique que no ha sido enviado a la cocina.» One small dot on the table card, from `unsent` on `/api/v1/bills/open`.
+- S11. User, verbatim: «en los productos que no tienen el botón Agregar y que se agregan apenas los presionas, aparezca un mensaje [...] Algo pequeño que diga: "Se adicionó algo".» A short toast naming the product.
+

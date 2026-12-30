@@ -1320,6 +1320,38 @@ fn the_corners_agree_and_an_empty_screen_says_what_to_do() {
     }
 }
 
+/// An extra is a complement of a plate: it is added from the plate on the bill,
+/// never from the menu on its own, and it reads under the plate it belongs to.
+#[test]
+fn an_extra_is_added_from_its_plate_and_reads_under_it() {
+    let script = include_str!("../static/app.js");
+    let style = include_str!("../static/app.css");
+    // The plate offers it; an extra does not offer one of its own.
+    assert!(script.contains("addExtra.textContent = \"Agregar extra\";"));
+    assert!(script.contains("if (line.is_extra) continue;"), "extras are drawn under their plate");
+    assert!(script.contains("parent_line_id: plate.id"), "the extra names its plate");
+    // The menu stops offering extras on their own: they belong to a plate.
+    assert!(script.contains("categoryNames = categoryNames.filter((name) => !extraCategories.has(name));"));
+    assert!(style.contains(".line-extras {"));
+}
+
+/// Two small answers the waiter needs. A table carrying food the kitchen has
+/// not seen wears one dot, nothing else. And tapping a product that is added at
+/// once says so, briefly, instead of leaving the waiter guessing.
+#[test]
+fn a_table_with_unsent_food_wears_a_dot_and_adding_says_so() {
+    let script = include_str!("../static/app.js");
+    let style = include_str!("../static/app.css");
+    // The dot is drawn from a fact the server sends, not guessed on screen.
+    assert!(script.contains("if (item.unsent)"), "the dot follows the server");
+    assert!(script.contains("dot.className = \"unsent-dot\""));
+    assert!(style.contains(".unsent-dot {"));
+    assert!(style.contains("width: 0.55rem;"), "small, as asked");
+    // Adding from the menu confirms itself.
+    assert!(script.contains("toast(\"+ \" + item.name)"));
+    assert!(style.contains(".toast {"));
+}
+
 #[test]
 fn the_rename_button_always_answers() {
     let script = include_str!("../static/app.js");

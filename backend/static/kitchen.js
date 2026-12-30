@@ -246,7 +246,8 @@ async function refresh() {
           node.classList.add("late");
           const flag = document.createElement("span");
           flag.className = "late-flag";
-          flag.textContent = "+1 h 30";
+          flag.setAttribute("role", "img");
+          flag.setAttribute("aria-label", "Lleva mucho tiempo esperando");
           flag.title = "Lleva más de una hora y media esperando";
           node.append(flag);
         }

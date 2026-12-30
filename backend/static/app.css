@@ -692,14 +692,14 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 /* Tables open for more than 90 minutes */
 .tables-zone .open-bills button.late {
   border: 2px solid var(--accent);
-  padding-top: 1.55rem;
+  padding-top: 1rem;
 }
 .tables-zone .open-bills button.late .late-flag {
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
-  padding: 0.12rem 0.5rem;
+  height: 0.5rem;
   border-radius: 0.6rem 0.6rem 0 0;
   background: var(--accent);
   color: var(--on-accent);
@@ -1023,3 +1023,52 @@ button:active:not(:disabled) { transform: translateY(1px) scale(0.99); }
   .home-lead .branch-grid { grid-template-columns: minmax(0, 1fr); }
   .home-lead .trio .kpi-label { white-space: normal; }
 }
+
+/* What hangs from a plate: indented under it, quieter than the plate itself,
+   each with its own price because each is charged on its own. */
+.line-extras {
+  display: grid;
+  gap: 0.2rem;
+  margin: 0.35rem 0 0 2.4rem;
+  padding-left: 0.6rem;
+  border-left: 2px solid var(--line-strong);
+  font-size: var(--step-1);
+}
+.line-extras > div { display: flex; align-items: center; gap: 0.5rem; }
+.line-extras span:first-child { flex: 1; min-width: 0; }
+.line-extras .drop { min-height: 2rem; min-width: 2rem; padding: 0; border-radius: var(--round-sm); }
+.add-extra { margin-top: 0.45rem; width: 100%; border-style: dashed; border-color: var(--accent); color: var(--accent); }
+#extras-list { max-height: 50vh; overflow-y: auto; margin-bottom: 0.6rem; }
+
+/* A table carrying food the kitchen has not seen yet. One dot, top right,
+   inside the card: small enough to ignore, clear enough to find. */
+.unsent-dot {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.4rem;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.tables-zone .open-bills button.late .unsent-dot { top: 0.85rem; }
+
+/* Says what just happened, then leaves. Never covers the controls. */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 1.2rem;
+  z-index: 60;
+  transform: translate(-50%, 0.6rem);
+  padding: 0.5rem 1rem;
+  border-radius: 999px;
+  background: var(--brand-indigo);
+  color: #fff;
+  font-size: var(--step-1);
+  font-weight: 700;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease-out, transform 0.18s ease-out;
+}
+.toast.on { opacity: 1; transform: translate(-50%, 0); }
+@media (prefers-reduced-motion: reduce) { .toast { transition: none; } }

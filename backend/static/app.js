@@ -1840,6 +1840,24 @@ function waiterBranch(me) {
   return (me.context && me.context.branch_name) || "";
 }
 
+// A short, quiet confirmation of something that already happened. It never
+// asks for a tap and never covers the controls.
+let toastTimer = null;
+function toast(message) {
+  let node = document.querySelector("#toast");
+  if (!node) {
+    node = document.createElement("div");
+    node.id = "toast";
+    node.className = "toast";
+    node.setAttribute("role", "status");
+    document.body.append(node);
+  }
+  node.textContent = message;
+  node.classList.add("on");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.classList.remove("on"), 1400);
+}
+
 // Food already announced with a sound, kept while the page lives so moving
 // between screens does not ring twice for the same plate.
 const announced = new Set();
@@ -1923,6 +1941,13 @@ async function floor(options = {}) {
         <div id="day-total" class="day-panel"></div>
       </section>
     </div>
+    <div class="modal" id="extras-modal" role="dialog" aria-modal="true" aria-labelledby="extras-title">
+      <div class="modal-box">
+        <h2 id="extras-title"></h2>
+        <div class="products" id="extras-list"></div>
+        <button type="button" id="extras-back">Volver</button>
+      </div>
+    </div>
     <div class="modal" id="close-modal" role="dialog" aria-modal="true" aria-labelledby="close-title">
       <div class="modal-box">
         <h2 id="close-title"></h2>
@@ -1961,7 +1986,11 @@ async function floor(options = {}) {
     if (!groups.has(name)) groups.set(name, { sort: item.category_sort ?? 99, items: [] });
     groups.get(name).items.push(item);
   }
-  const categoryNames = [...groups.keys()].sort((left, right) => groups.get(left).sort - groups.get(right).sort || left.localeCompare(right));
+  let categoryNames = [...groups.keys()].sort((left, right) => groups.get(left).sort - groups.get(right).sort || left.localeCompare(right));
+  // An extra belongs to a plate, so it is not offered on its own in the menu:
+  // it is added from the plate already on the bill.
+  const extraCategories = new Set(catalog.filter((item) => item.is_extra).map((item) => item.category || "Otros"));
+  categoryNames = categoryNames.filter((name) => !extraCategories.has(name));
   let selected = categoryNames[0] || "";
   const categoryBar = document.querySelector("#categories");
   function renderProducts() {
@@ -2095,6 +2124,9 @@ async function floor(options = {}) {
     }
     try {
       await api("POST", `/api/v1/bills/${bill.id}/lines`, { product_id: item.id, quantity: 1, note });
+      // A product added with one tap answers for itself, or the waiter taps
+      // twice wondering whether the first one landed.
+      toast("+ " + item.name);
       document.querySelector("#line-note").value = "";
       bill = await api("GET", `/api/v1/bills/${bill.id}`);
       renderBill();
@@ -2148,10 +2180,55 @@ async function floor(options = {}) {
       && entry.needs_kitchen === line.needs_kitchen)
       .reduce((sum, entry) => sum + entry.quantity, 0);
   }
+  const extrasModal = document.querySelector("#extras-modal");
+  document.querySelector("#extras-back").onclick = () => extrasModal.classList.remove("open");
+  extrasModal.onclick = (event) => {
+    if (event.target === extrasModal) extrasModal.classList.remove("open");
+  };
+
+  // The extras of the menu, offered for one plate of the bill.
+  function extrasFor(plate) {
+    const box = document.querySelector("#extras-modal");
+    const list = document.querySelector("#extras-list");
+    document.querySelector("#extras-title").textContent = "Extra para " + plate.name;
+    list.replaceChildren();
+    for (const item of catalog.filter((entry) => entry.is_extra)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      const name = document.createElement("span");
+      name.textContent = item.name;
+      const amount = document.createElement("span");
+      amount.className = "amount";
+      amount.textContent = money(item.amount);
+      button.append(name, amount);
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          await api("POST", "/api/v1/bills/" + bill.id + "/lines", {
+            product_id: item.id,
+            quantity: 1,
+            parent_line_id: plate.id,
+          });
+          bill = await api("GET", "/api/v1/bills/" + bill.id);
+          box.classList.remove("open");
+          renderBill();
+          await renderOpen();
+        } catch (error) {
+          button.disabled = false;
+          showError(error);
+        }
+      };
+      list.append(button);
+    }
+    box.classList.add("open");
+  }
+
   function renderBill() {
     const lines = document.querySelector("#lines");
     lines.replaceChildren();
     for (const line of bill.lines || []) {
+      // Extras are drawn inside their plate, right below it.
+      if (line.is_extra) continue;
       const row = document.createElement("article");
       // At rest a line is one compact row. Touching it opens the big controls
       // for that line only, so the ticket stays short while nobody edits.
@@ -2258,6 +2335,44 @@ async function floor(options = {}) {
       head.className = "line-head";
       head.append(count, body, value);
       row.append(head);
+      // What hangs from this plate, and the way to add more.
+      const mine = (bill.lines || []).filter((entry) => entry.parent_line_id === line.id);
+      if (mine.length) {
+        const box = document.createElement("div");
+        box.className = "line-extras";
+        for (const extra of mine) {
+          const item = document.createElement("div");
+          const label = document.createElement("span");
+          label.textContent = "+ " + (extra.quantity > 1 ? extra.quantity + " × " : "") + extra.name;
+          const cost = document.createElement("span");
+          cost.className = "price";
+          cost.textContent = money(extra.quantity * extra.unit_amount);
+          const drop = document.createElement("button");
+          drop.type = "button";
+          drop.className = "drop";
+          drop.textContent = "×";
+          drop.setAttribute("aria-label", "Sacar " + extra.name);
+          drop.onclick = (event) => {
+            event.stopPropagation();
+            setQuantity(extra, 0);
+          };
+          item.append(label, cost);
+          if (bill.status === "open") item.append(drop);
+          box.append(item);
+        }
+        row.append(box);
+      }
+      if (openHere && bill.status === "open" && extraCategories.size) {
+        const addExtra = document.createElement("button");
+        addExtra.type = "button";
+        addExtra.className = "add-extra";
+        addExtra.textContent = "Agregar extra";
+        addExtra.onclick = (event) => {
+          event.stopPropagation();
+          extrasFor(line);
+        };
+        row.append(addExtra);
+      }
       if (openHere) row.append(stepper);
       lines.append(row);
     }
@@ -2509,9 +2624,18 @@ async function floor(options = {}) {
         button.classList.add("late");
         const late = document.createElement("span");
         late.className = "late-flag";
-        late.textContent = "+1 h 30";
+        late.setAttribute("role", "img");
+        late.setAttribute("aria-label", "Lleva mucho tiempo abierta");
         late.title = "Lleva más de una hora y media sin cerrarse";
         button.append(late);
+      }
+      // Food the kitchen has not seen yet: one dot, nothing else.
+      if (item.unsent) {
+        const dot = document.createElement("span");
+        dot.className = "unsent-dot";
+        dot.setAttribute("role", "img");
+        dot.setAttribute("aria-label", "Tiene productos sin enviar a la cocina");
+        button.append(dot);
       }
       const badge = document.createElement("span");
       badge.className = "arrival";

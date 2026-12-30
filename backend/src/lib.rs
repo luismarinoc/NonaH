@@ -2424,8 +2424,10 @@ async fn company_products(
 async fn menu_rows(state: &AppState, company_id: Uuid) -> Response {
     let rows = sqlx::query_as::<_, CatalogItem>(
         "SELECT p.id, p.name, COALESCE(p.price, 0) AS amount, p.category, p.category_sort, p.removables, p.choices,
-                p.description, p.ingredients, (p.price IS NOT NULL) AS priced
+                p.description, p.ingredients, (p.price IS NOT NULL) AS priced,
+                COALESCE(c.is_extra, false) AS is_extra
          FROM products p
+         LEFT JOIN product_categories c ON c.company_id = p.company_id AND c.name = p.category
          WHERE p.company_id = $1 AND p.status = 'active'
          ORDER BY p.category_sort, p.name",
     )
@@ -4113,8 +4115,9 @@ async fn catalog(State(state): State<AppState>, headers: HeaderMap, Query(query)
     };
     let rows = sqlx::query_as::<_, CatalogItem>(
         "SELECT p.id, p.name, p.price AS amount, p.category, p.category_sort, p.removables, p.choices,
-                p.description, p.ingredients, true AS priced
+                p.description, p.ingredients, true AS priced, COALESCE(c.is_extra, false) AS is_extra
          FROM products p
+         LEFT JOIN product_categories c ON c.company_id = p.company_id AND c.name = p.category
          WHERE p.company_id = $1 AND p.status = 'active' AND p.price IS NOT NULL
          ORDER BY p.category_sort, p.name",
     )
@@ -4130,6 +4133,7 @@ async fn catalog(State(state): State<AppState>, headers: HeaderMap, Query(query)
         "amount": item.amount,
         "category": item.category,
         "category_sort": item.category_sort,
+        "is_extra": item.is_extra,
         "removables": item.removables,
         "choices": item.choices,
         "description": item.description,
@@ -4150,6 +4154,7 @@ struct CatalogItem {
     description: String,
     ingredients: String,
     priced: bool,
+    is_extra: bool,
 }
 
 /// First "<prefix> N" no open table of the branch is using, however the
@@ -4210,7 +4215,8 @@ async fn open_bills(State(state): State<AppState>, headers: HeaderMap, Query(que
     let only_owner = if watches_branch { None } else { Some(actor.user_id) };
     let rows = sqlx::query_as::<_, OpenBill>(
         "SELECT b.id, b.table_label, b.service, u.username AS waiter, COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total,
-                floor(extract(epoch FROM now() - b.created_at) / 60)::int AS minutes_open
+                floor(extract(epoch FROM now() - b.created_at) / 60)::int AS minutes_open,
+                COALESCE(bool_or(bl.sent_at IS NULL AND bl.needs_kitchen), false) AS unsent
          FROM bills b
          JOIN users u ON u.id = b.created_by
          LEFT JOIN bill_lines bl ON bl.bill_id = b.id
@@ -4232,7 +4238,8 @@ async fn open_bills(State(state): State<AppState>, headers: HeaderMap, Query(que
         "service": row.service,
         "waiter": row.waiter,
         "total": row.total,
-        "minutes_open": row.minutes_open
+        "minutes_open": row.minutes_open,
+        "unsent": row.unsent
     })).collect::<Vec<_>>()))
     .into_response()
 }
@@ -4245,6 +4252,8 @@ struct OpenBill {
     waiter: String,
     total: i64,
     minutes_open: i32,
+    /// Food on the table that the kitchen has not seen yet.
+    unsent: bool,
 }
 
 async fn kitchen_voids(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<BranchQuery>) -> Response {

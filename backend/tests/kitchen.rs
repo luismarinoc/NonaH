@@ -1146,14 +1146,24 @@ fn a_comanda_is_marked_only_after_an_hour_and_a_half() {
     assert!(script.contains("/api/v1/branch-settings"));
     assert!(floor_script.contains("let lateMinutes = 90;"));
     assert!(floor_script.contains("/api/v1/branch-settings"));
-    for mark in ["late-flag", "\"+1 h 30\""] {
-        assert!(script.contains(mark), "the kitchen shows {mark}");
-        assert!(floor_script.contains(mark), "and the waiter shows the same {mark}");
+    // The band marks the wait; it never names the branch's own threshold, which
+    // would be a lie the moment that number is changed.
+    for sheet in [script, floor_script] {
+        assert!(!sheet.contains("+1 h 30"), "the band still prints the threshold");
     }
+    // The band is the whole mark: a colour, no word. It keeps a name for a
+    // screen reader, which has no colour to read.
+    for sheet in [script, floor_script] {
+        assert!(sheet.contains("late-flag"), "the band is gone");
+        assert!(!sheet.contains("Demora"), "the band still carries a word");
+        assert!(sheet.contains("setAttribute(\"role\", \"img\")"));
+        assert!(sheet.contains("Lleva mucho tiempo"), "a screen reader is told why");
+    }
+    assert!(style.contains(".comanda.late .late-flag {\n  position: absolute;\n  top: 0;\n  left: 0;\n  right: 0;\n  height: 0.5rem;"));
     assert!(script.contains("line.minutes_waiting >= lateMinutes"));
     assert!(floor_script.contains("minutes_open) || 0) >= lateMinutes"));
     assert!(script.contains("node.classList.add(\"late\")"));
-    assert!(style.contains(".comanda.late { position: relative; border: 2px solid var(--accent); padding-top: 1.55rem; }"));
+    assert!(style.contains(".comanda.late { position: relative; border: 2px solid var(--accent); padding-top: 1.2rem; }"));
     assert!(style.contains(".comanda.late .late-flag {"));
     assert!(floor_style.contains(".tables-zone .open-bills button.late .late-flag {"));
     // And the wait reads in hours once it passes one, exactly as on a table.
