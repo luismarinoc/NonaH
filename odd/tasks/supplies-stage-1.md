@@ -55,9 +55,9 @@ in the selling flow changes in this stage.
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
-| T1 | S1-S5 | Supplies and purchases: model, migration, API | |
-| T2 | S6, S7 | Counts and the history they replace | |
-| T3 | S4, S8, S9 | The branch screen: what is left, what is below minimum | |
+| T1 | S1-S5 | Supplies and purchases: model, migration, API | 177d4ac |
+| T2 | S6, S7 | Counts and the history they replace | ee7cdbf |
+| T3 | S4, S8, S9 | The branch screen: what is left, what is below minimum | c06178d |
 
 ## Log
 
