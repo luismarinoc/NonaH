@@ -121,6 +121,9 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/companies/{id}/supplies", get(list_supplies).post(create_supply))
         .route("/api/v1/companies/{id}/supplies/{supply_id}", get(get_supply))
         .route("/api/v1/branches/{id}/purchases", post(create_purchase))
+        .route("/api/v1/branches/{id}/counts", post(create_count))
+        .route("/api/v1/branches/{id}/daily-count", get(daily_count))
+        .route("/api/v1/branches/{id}/supplies/{supply_id}/counts", get(supply_counts))
         .route("/api/v1/branches/{id}/supplies/{supply_id}/stock", get(supply_stock))
         .route("/api/v1/companies/{id}/products", get(company_products).post(create_product))
         .route("/api/v1/companies/{id}/prices", post(set_company_price))
@@ -2163,6 +2166,122 @@ async fn supply_stock(State(state): State<AppState>, headers: HeaderMap, Path((b
     ).bind(company_id).bind(branch_id).bind(supply_id).fetch_one(&state.pool).await;
     match quantity {
         Ok(quantity) => Json(json!({ "supply_id": supply_id, "branch_id": branch_id, "quantity": quantity })).into_response(),
+        Err(_) => internal(),
+    }
+}
+
+// Counts are closing-time observations for today only. A backdated delta
+// cannot safely replace historical stock when later movements already exist.
+#[derive(Deserialize)]
+struct CountBody {
+    supply_id: Uuid,
+    quantity: String,
+    /// Optional, and the branch decides what today means. A closing count is
+    /// recorded near midnight, when the device and the server can already be
+    /// on the next day while the branch is still on this one.
+    date: Option<String>,
+}
+
+async fn create_count(State(state): State<AppState>, headers: HeaderMap, Path(branch_id): Path<Uuid>, Json(body): Json<CountBody>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    let company_id = match supply_branch(&state, &actor, branch_id, body.supply_id, true).await {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    if let Err(response) = supply_quantity(&body.quantity, false) { return response; }
+    let sent = match body.date.as_deref() {
+        None => None,
+        Some(raw) => match chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+            Ok(date) if date.format("%Y-%m-%d").to_string() == raw => Some(date),
+            _ => return error_response(StatusCode::BAD_REQUEST, "INVALID_DATE", "Date must be YYYY-MM-DD"),
+        },
+    };
+    let mut tx = match state.pool.begin().await { Ok(tx) => tx, Err(_) => return internal() };
+    // The day of the branch, not of the server and not of the device. Every
+    // other figure in this app is dated this way.
+    let today = sqlx::query_scalar::<_, chrono::NaiveDate>(
+        "SELECT (now() AT TIME ZONE br.timezone)::date FROM branches br WHERE br.id = $1",
+    ).bind(branch_id).fetch_one(&mut *tx).await;
+    let Ok(today) = today else { return internal(); };
+    if sent.is_some_and(|date| date != today) {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_COUNT_DATE", "Counts must be recorded for today");
+    }
+    let date = today;
+    // Serialize against all other counts and purchases of this supply before
+    // reading the ledger, so every observation has an explainable predecessor.
+    let locked = sqlx::query("SELECT id FROM supplies WHERE id = $1 AND company_id = $2 FOR UPDATE")
+        .bind(body.supply_id).bind(company_id).fetch_optional(&mut *tx).await;
+    if !matches!(locked, Ok(Some(_))) { return internal(); }
+    let later = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM supply_movements
+         WHERE company_id = $1 AND branch_id = $2 AND supply_id = $3 AND occurred_on > $4)",
+    ).bind(company_id).bind(branch_id).bind(body.supply_id).bind(date).fetch_one(&mut *tx).await;
+    match later {
+        Ok(true) => return error_response(StatusCode::BAD_REQUEST, "INVALID_COUNT_DATE", "Later movements already exist for this supply"),
+        Ok(false) => {},
+        Err(_) => return internal(),
+    }
+    let previous = sqlx::query_scalar::<_, String>(
+        "SELECT COALESCE(sum(delta), 0::numeric(16,3))::numeric(16,3)::text FROM supply_movements
+         WHERE company_id = $1 AND branch_id = $2 AND supply_id = $3",
+    ).bind(company_id).bind(branch_id).bind(body.supply_id).fetch_one(&mut *tx).await;
+    let Ok(previous) = previous else { return internal(); };
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query_as::<_, (String, String, String)>(
+        "INSERT INTO supply_movements (id, company_id, branch_id, supply_id, kind, delta, occurred_on, previous_quantity, counted_quantity)
+         VALUES ($1, $2, $3, $4, 'count', $6::numeric - $5::numeric, $7, $5::numeric, $6::numeric)
+         RETURNING previous_quantity::text, counted_quantity::text, delta::text",
+    ).bind(id).bind(company_id).bind(branch_id).bind(body.supply_id).bind(&previous).bind(&body.quantity).bind(date)
+        .fetch_one(&mut *tx).await;
+    let Ok((previous_quantity, counted_quantity, delta)) = inserted else { return internal(); };
+    if tx.commit().await.is_err() { return internal(); }
+    created(json!({"id": id, "branch_id": branch_id, "supply_id": body.supply_id,
+        "date": date.format("%Y-%m-%d").to_string(), "previous_quantity": previous_quantity, "counted_quantity": counted_quantity, "delta": delta}))
+}
+
+async fn supply_counts(State(state): State<AppState>, headers: HeaderMap, Path((branch_id, supply_id)): Path<(Uuid, Uuid)>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    let company_id = match supply_branch(&state, &actor, branch_id, supply_id, true).await {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let rows = sqlx::query_as::<_, (Uuid, chrono::NaiveDate, String, String, String)>(
+        "SELECT id, occurred_on, previous_quantity::text, counted_quantity::text, delta::text
+         FROM supply_movements WHERE company_id = $1 AND branch_id = $2 AND supply_id = $3 AND kind = 'count'
+         ORDER BY created_at, id",
+    ).bind(company_id).bind(branch_id).bind(supply_id).fetch_all(&state.pool).await;
+    match rows {
+        Ok(rows) => Json(json!(rows.into_iter().map(|(id, date, previous_quantity, counted_quantity, delta)| json!({
+            "id": id, "branch_id": branch_id, "supply_id": supply_id, "date": date.to_string(),
+            "previous_quantity": previous_quantity, "counted_quantity": counted_quantity, "delta": delta
+        })).collect::<Vec<_>>())).into_response(),
+        Err(_) => internal(),
+    }
+}
+
+async fn daily_count(State(state): State<AppState>, headers: HeaderMap, Path(branch_id): Path<Uuid>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    let company_id = match sqlx::query_scalar::<_, Uuid>("SELECT company_id FROM branches WHERE id = $1 AND status = 'active'")
+        .bind(branch_id).fetch_optional(&state.pool).await {
+        Ok(Some(company)) => company,
+        Ok(None) => return not_found(),
+        Err(_) => return internal(),
+    };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await
+        && !has_branch_role(&state, actor.user_id, company_id, branch_id, "supervisor").await { return not_found(); }
+    let rows = sqlx::query_as::<_, (Uuid, String, String, String, String, String)>(
+        "SELECT s.id, s.name, s.unit, s.kind, s.minimum::text,
+                COALESCE(sum(m.delta), 0::numeric(16,3))::numeric(16,3)::text
+         FROM supplies s LEFT JOIN supply_movements m
+           ON m.supply_id = s.id AND m.company_id = s.company_id AND m.branch_id = $2
+         WHERE s.company_id = $1 AND s.critical
+         GROUP BY s.id ORDER BY s.name, s.id",
+    ).bind(company_id).bind(branch_id).fetch_all(&state.pool).await;
+    match rows {
+        Ok(rows) => Json(json!(rows.into_iter().map(|(supply_id, name, unit, kind, minimum, expected_quantity)| json!({
+            "supply_id": supply_id, "name": name, "unit": unit, "kind": kind,
+            "minimum": minimum, "expected_quantity": expected_quantity
+        })).collect::<Vec<_>>())).into_response(),
         Err(_) => internal(),
     }
 }

@@ -185,6 +185,166 @@ async fn rejected_purchase_does_not_change_stock() {
 /// No date is sent: the branch decides what today is. A device near midnight
 /// is already on the next day while the branch is still on this one, which is
 /// exactly when a closing count is recorded.
+async fn count(app: &axum::Router, branch: &str, cookie: &str, supply_id: &str, quantity: &str) -> (StatusCode, Value, Option<String>) {
+    call(app, "POST", &format!("/api/v1/branches/{branch}/counts"), Some(cookie), Some(json!({"supply_id":supply_id,"quantity":quantity}))).await
+}
+async fn count_dated(app: &axum::Router, branch: &str, cookie: &str, supply_id: &str, quantity: &str, date: &str) -> (StatusCode, Value, Option<String>) {
+    call(app, "POST", &format!("/api/v1/branches/{branch}/counts"), Some(cookie), Some(json!({"supply_id":supply_id,"quantity":quantity,"date":date}))).await
+}
+async fn history(app: &axum::Router, branch: &str, cookie: &str, id: &str) -> Value {
+    assert_status(call(app, "GET", &format!("/api/v1/branches/{branch}/supplies/{id}/counts"), Some(cookie), None).await, StatusCode::OK)
+}
+
+#[tokio::test]
+async fn counts_replace_stock_and_append_history_even_twice_on_one_day() {
+    let _guard = lock().lock().await;
+    let (app, _, admin) = setup().await;
+    let company = company(&app, &admin, "A").await;
+    let branch = branch(&app, &admin, &company, "A1").await;
+    let supply = supply(&app, &company, &admin).await;
+    let id = supply["id"].as_str().unwrap();
+    purchase(&app, &branch, &admin, id, "10.000").await;
+    let first = assert_status(count(&app, &branch, &admin, id, "6.250").await, StatusCode::CREATED);
+    assert_eq!(first["previous_quantity"], "10.000");
+    assert_eq!(first["counted_quantity"], "6.250");
+    assert_eq!(first["delta"], "-3.750");
+    // The server dates the count itself, and says which day it used.
+    let date = first["date"].as_str().expect("the day of the branch").to_string();
+    assert_eq!(date.len(), 10);
+    assert_eq!(stock(&app, &branch, &admin, id).await["quantity"], "6.250");
+    let second = assert_status(count(&app, &branch, &admin, id, "7.000").await, StatusCode::CREATED);
+    assert_eq!(second["previous_quantity"], "6.250");
+    assert_eq!(second["delta"], "0.750");
+    assert_eq!(stock(&app, &branch, &admin, id).await["quantity"], "7.000");
+    // Sending the branch's own day is still accepted; it is only optional.
+    let third = assert_status(count_dated(&app, &branch, &admin, id, "0", &date).await, StatusCode::CREATED);
+    assert_eq!(third["previous_quantity"], "7.000");
+    assert_eq!(third["counted_quantity"], "0.000");
+    assert_eq!(third["delta"], "-7.000");
+    assert_eq!(stock(&app, &branch, &admin, id).await["quantity"], "0.000");
+    let counts = history(&app, &branch, &admin, id).await;
+    assert_eq!(counts, json!([first, second, third]));
+}
+
+#[tokio::test]
+async fn daily_count_lists_only_critical_supplies_with_expected_stock() {
+    let _guard = lock().lock().await;
+    let (app, _, admin) = setup().await;
+    let company = company(&app, &admin, "A").await;
+    let branch = branch(&app, &admin, &company, "A1").await;
+    let weekly = supply(&app, &company, &admin).await;
+    let critical = assert_status(call(&app, "POST", &format!("/api/v1/companies/{company}/supplies"), Some(&admin), Some(json!({"name":"Pan de completo","unit":"unidad","kind":"countable","critical":true,"minimum":"5.000"}))).await, StatusCode::CREATED);
+    purchase(&app, &branch, &admin, critical["id"].as_str().unwrap(), "9.000").await;
+    let list = assert_status(call(&app, "GET", &format!("/api/v1/branches/{branch}/daily-count"), Some(&admin), None).await, StatusCode::OK);
+    assert_eq!(list, json!([{"supply_id":critical["id"],"name":"Pan de completo","unit":"unidad","kind":"countable","minimum":"5.000","expected_quantity":"9.000"}]));
+    assert_status(count(&app, &branch, &admin, weekly["id"].as_str().unwrap(), "2.000").await, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn supervisor_can_count_but_waiter_cannot_and_companies_stay_separate() {
+    let _guard = lock().lock().await;
+    let (app, _, admin) = setup().await;
+    let a = company(&app, &admin, "A").await;
+    let b = company(&app, &admin, "B").await;
+    let branch_a = branch(&app, &admin, &a, "A1").await;
+    let branch_b = branch(&app, &admin, &b, "B1").await;
+    let owner_a = company_admin(&app, &admin, &a, "owner-count-a").await;
+    let owner_b = company_admin(&app, &admin, &b, "owner-count-b").await;
+    let supply = supply(&app, &a, &owner_a).await;
+    let id = supply["id"].as_str().unwrap();
+    let user = assert_status(call(&app, "POST", "/api/v1/users", Some(&admin), Some(json!({"username":"count-staff","temporary_password":"temporary-pass-12"}))).await, StatusCode::CREATED);
+    assert_status(call(&app, "POST", "/api/v1/memberships", Some(&admin), Some(json!({"user_id":user["id"],"company_id":a,"role":"member"}))).await, StatusCode::CREATED);
+    assert_status(call(&app, "POST", "/api/v1/assignments", Some(&admin), Some(json!({"user_id":user["id"],"branch_id":branch_a,"role":"waiter"}))).await, StatusCode::CREATED);
+    let (_, _, staff) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username":"count-staff","password":"temporary-pass-12"}))).await;
+    let staff = staff.unwrap();
+    assert_status(call(&app, "POST", "/api/v1/auth/change-password", Some(&staff), Some(json!({"current_password":"temporary-pass-12","new_password":"changed-password-12"}))).await, StatusCode::OK);
+    let before = stock(&app, &branch_a, &owner_a, id).await;
+    let (status, _, _) = count(&app, &branch_a, &staff, id, "4.000").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(history(&app, &branch_a, &owner_a, id).await, json!([]));
+    assert_eq!(stock(&app, &branch_a, &owner_a, id).await, before);
+    assert_status(call(&app, "POST", &format!("/api/v1/companies/{a}/users/{}/role", user["id"].as_str().unwrap()), Some(&admin), Some(json!({"role":"supervisor"}))).await, StatusCode::OK);
+    let (_, _, supervisor) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({"username":"count-staff","password":"changed-password-12"}))).await;
+    let supervisor = supervisor.unwrap();
+    assert_status(count(&app, &branch_a, &supervisor, id, "4.000").await, StatusCode::CREATED);
+    assert_eq!(history(&app, &branch_a, &supervisor, id).await.as_array().unwrap().len(), 1);
+    assert_status(call(&app, "GET", &format!("/api/v1/branches/{branch_a}/daily-count"), Some(&supervisor), None).await, StatusCode::OK);
+    let (status, _, _) = count(&app, &branch_a, &owner_b, id, "2.000").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = count(&app, &branch_b, &owner_b, id, "2.000").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = call(&app, "GET", &format!("/api/v1/branches/{branch_a}/daily-count"), Some(&owner_b), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = call(&app, "GET", &format!("/api/v1/branches/{branch_a}/supplies/{id}/counts"), Some(&owner_b), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(stock(&app, &branch_a, &owner_a, id).await["quantity"], "4.000");
+}
+
+#[tokio::test]
+async fn rejects_backdated_and_invalid_counts_without_changing_history_or_stock() {
+    let _guard = lock().lock().await;
+    let (app, _, admin) = setup().await;
+    let company = company(&app, &admin, "A").await;
+    let branch = branch(&app, &admin, &company, "A1").await;
+    let supply = supply(&app, &company, &admin).await;
+    let id = supply["id"].as_str().unwrap();
+    purchase(&app, &branch, &admin, id, "3.000").await;
+    for (quantity, date, code) in [("2.000", "2020-01-01", "INVALID_COUNT_DATE"), ("-1", "2020-01-01", "INVALID_QUANTITY"), ("0.0001", "2020-01-01", "INVALID_QUANTITY"), ("2.000", "nonsense", "INVALID_DATE")] {
+        let (status, body, _) = count_dated(&app, &branch, &admin, id, quantity, date).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], code);
+        assert_eq!(stock(&app, &branch, &admin, id).await["quantity"], "3.000");
+        assert_eq!(history(&app, &branch, &admin, id).await, json!([]));
+    }
+}
+
+/// A closing count is recorded near midnight, when the device and the server
+/// can already be on the next day while the branch is still on this one. Two
+/// branches 25 hours apart can never share a date, so if both counts came back
+/// with the same day, the day would be the server's and not the branch's.
+#[tokio::test]
+async fn a_count_is_dated_by_its_own_branch_not_by_the_server() {
+    let _guard = lock().lock().await;
+    let (app, _, admin) = setup().await;
+    let company = company(&app, &admin, "A").await;
+    let zoned = |code: &'static str, zone: &'static str| {
+        let app = app.clone();
+        let admin = admin.clone();
+        let company = company.clone();
+        async move {
+            assert_status(call(&app, "POST", &format!("/api/v1/companies/{company}/branches"), Some(&admin),
+                Some(json!({"code":code,"name":code,"timezone":zone}))).await, StatusCode::CREATED)["id"].as_str().unwrap().to_string()
+        }
+    };
+    let ahead = zoned("EAST", "Pacific/Kiritimati").await;
+    let behind = zoned("WEST", "Pacific/Niue").await;
+    let supply = supply(&app, &company, &admin).await;
+    let id = supply["id"].as_str().unwrap();
+    purchase(&app, &ahead, &admin, id, "5.000").await;
+    purchase(&app, &behind, &admin, id, "5.000").await;
+    let east = assert_status(count(&app, &ahead, &admin, id, "4.000").await, StatusCode::CREATED);
+    let west = assert_status(count(&app, &behind, &admin, id, "4.000").await, StatusCode::CREATED);
+    assert_ne!(east["date"], west["date"], "both branches were dated by the same clock");
+}
+
+#[tokio::test]
+async fn count_refuses_a_later_dated_movement_in_the_ledger() {
+    let _guard = lock().lock().await;
+    let (app, _, admin) = setup().await;
+    let company = company(&app, &admin, "A").await;
+    let branch = branch(&app, &admin, &company, "A1").await;
+    let supply = supply(&app, &company, &admin).await;
+    let id = supply["id"].as_str().unwrap();
+    assert_status(call(&app, "POST", &format!("/api/v1/branches/{branch}/purchases"), Some(&admin), Some(json!({"supply_id":id,"quantity":"5.000","date":"2099-01-01"}))).await, StatusCode::CREATED);
+    let (status, body, _) = count(&app, &branch, &admin, id, "2.000").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "INVALID_COUNT_DATE");
+    assert_eq!(stock(&app, &branch, &admin, id).await["quantity"], "5.000");
+    assert_eq!(history(&app, &branch, &admin, id).await, json!([]));
+}
+
+// The branch screen uses the company catalogue only for names and settings;
+// quantities and mutations always use the selected branch.
 #[tokio::test]
 async fn existing_product_creation_still_works() {
     let _guard = lock().lock().await;
