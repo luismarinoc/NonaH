@@ -30,10 +30,10 @@ S4. `frame-ancestors 'none'` is the point of S3, not a detail: without it the
 waiter screen can be embedded in another page and a tap meant for something
 else lands on «cerrar cuenta».
 
-S5. HSTS is only sent when the app is served over HTTPS, which in production is
-decided by the proxy in front of it. A browser that receives
-`Strict-Transport-Security` on plain HTTP during local work would refuse
-`http://127.0.0.1:8080` for the next year.
+S5. HSTS is sent only when the app is published over HTTPS, which the app knows
+from `APP_URL`. Local work over `http://127.0.0.1:8080` never receives it. The
+value is `max-age=2592000`: thirty days, renewed on every visit, without
+subdomains.
 
 S6. The existing `cache-control: no-cache` behaviour does not change. A tablet
 that keeps the screen open for days must still revalidate `app.js`.
@@ -43,7 +43,7 @@ that keeps the screen open for days must still revalidate `app.js`.
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
 | T1 | S1, S2 | PUBLICAR.md stops pointing the suite at production | f20ec5b |
-| T2 | S3, S4, S5, S6 | The response headers, in the revalidate layer | 9362ff3 |
+| T2 | S3, S4, S5, S6 | The response headers, in the revalidate layer | 9362ff3, + HSTS commit |
 
 ## Log
 
@@ -60,3 +60,13 @@ L3. Found before writing: `index.html` and `kitchen.html` load only
 `/app.css`, `/app.js`, `/kitchen.css`, `/kitchen.js` and the manifest, all
 same-origin. Zero inline scripts, zero `style="` in markup or in the scripts,
 zero external URLs. This is what makes a strict `default-src 'self'` safe here.
+
+L4. The first version (9362ff3) sent no HSTS at all, because the hand-off told
+the worker not to. The independent verification caught it: S5 asks for it over
+HTTPS. That commit message says the proxy is the place for the header; it no
+longer holds, the app sends it. The old S5 also claimed that a browser obeys
+the header received over plain HTTP; browsers ignore it there.
+
+L5. Checked in headless Chrome: the front page renders the same with and
+without the policy, with no violation in the console. The screens behind the
+login were only reviewed in the code.

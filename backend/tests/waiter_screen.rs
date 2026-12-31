@@ -978,6 +978,47 @@ async fn local_waiter_screen_does_not_send_hsts() {
 }
 
 #[tokio::test]
+async fn hsts_is_sent_only_when_the_app_is_published_over_https() {
+    for (app_env, app_url, expected) in [
+        ("production", "https://nonah.example", Some("max-age=2592000")),
+        ("production", "http://nonah.example", None),
+        ("local", "http://127.0.0.1:8080", None),
+    ] {
+        let mut config = test_config();
+        config.app_env = app_env.to_string();
+        config.app_url = app_url.to_string();
+        let pool = PgPoolOptions::new().connect_lazy("postgresql://localhost/unused").expect("lazy pool");
+        let response = router(pool, config)
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let sent = response.headers().get("strict-transport-security").and_then(|value| value.to_str().ok());
+        assert_eq!(sent, expected, "{app_env} {app_url}");
+    }
+}
+
+#[tokio::test]
+async fn security_headers_cover_health_errors_and_static_files() {
+    for (method, uri, expected) in [
+        ("GET", "/health", StatusCode::OK),
+        ("POST", "/api/v1/auth/logout", StatusCode::BAD_REQUEST),
+        ("GET", "/api/v1/auth/login", StatusCode::METHOD_NOT_ALLOWED),
+        ("GET", "/app.css", StatusCode::OK),
+        ("GET", "/missing-static-file", StatusCode::NOT_FOUND),
+    ] {
+        let response = screen_app()
+            .oneshot(Request::builder().method(method).uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "{method} {uri}");
+        let policy = response.headers()["content-security-policy"].to_str().unwrap();
+        assert!(policy.contains("frame-ancestors 'none'"), "{method} {uri}");
+        assert_eq!(response.headers()["x-content-type-options"], "nosniff", "{method} {uri}");
+        assert_eq!(response.headers()["referrer-policy"], "same-origin", "{method} {uri}");
+    }
+}
+
+#[tokio::test]
 async fn screens_ask_the_browser_to_revalidate_after_an_update() {
     let _guard = lock().lock().await;
     let app = app().await;

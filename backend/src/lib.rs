@@ -85,6 +85,7 @@ pub async fn reset_database(pool: &PgPool) -> Result<(), sqlx::Error> {
 }
 
 pub fn router(pool: PgPool, config: Config) -> Router {
+    let https = config.app_url.starts_with("https://");
     let state = AppState { pool, config };
     Router::new()
         .route("/health", get(health))
@@ -169,6 +170,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
                 .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/static").to_string()),
         ))
         .layer(middleware::map_response(revalidate))
+        .layer(middleware::map_response(move |response| require_https(https, response)))
         .with_state(state)
 }
 
@@ -191,6 +193,19 @@ async fn revalidate(mut response: Response) -> Response {
         .headers_mut()
         .entry(header::REFERRER_POLICY)
         .or_insert(header::HeaderValue::from_static("same-origin"));
+    response
+}
+
+/// Tells browsers to come back only over HTTPS. Thirty days, renewed on every
+/// visit, and without subdomains: the browser keeps obeying it even if the
+/// certificate breaks, and the other hosts of the domain are not ours to bind.
+async fn require_https(https: bool, mut response: Response) -> Response {
+    if https {
+        response
+            .headers_mut()
+            .entry(header::STRICT_TRANSPORT_SECURITY)
+            .or_insert(header::HeaderValue::from_static("max-age=2592000"));
+    }
     response
 }
 
