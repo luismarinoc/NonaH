@@ -22,7 +22,7 @@ Admin creates a product with family, name, description, ingredients, and which i
 ## Tasks
 
 - T1 [S1, S2] inline — waiter floor: no product taps without a selected table; create table; switch between open tables; opening a new table hides the catalog. Commit: 946a592
-- T2 [S3, S4] inline — product create API + admin form: family, name, description, ingredients, removable subset; waiter builder shows them. Commit: pending
+- T2 [S3, S4] inline — product create API + admin form: family, name, description, ingredients, removable subset; waiter builder shows them. Commits: 6578a44, 05325b5
 - T3 [S5, S6, S8, S9] inline — close dialog with optional number; add a missing number later; waiter reopens within 10 min, then admin only; history kept. Commits: 920a804, 92fd02f, + UI commit
 - T6 [S10, S11, S12] inline — counter first then arrival order with minutes; tables and menu in separate zones; selecting a table hides Día. Commit: with T3 UI
 - T5 [S13] inline — waiter Día: closed and open totals, closed tables with time, items, number, reopen; products by quantity. Commit: with T3 UI
