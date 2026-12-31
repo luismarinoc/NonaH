@@ -1453,3 +1453,56 @@ fn the_users_screen_gives_a_new_password() {
     assert!(people.contains("\"/api/v1/users/\" + person.id + \"/password\", { temporary_password: secret.value }"));
     assert!(people.contains("secret.minLength = 12;"));
 }
+
+#[test]
+fn open_tables_use_server_seconds_and_a_monotonic_stopwatch() {
+    let script = include_str!("../static/app.js");
+    let timer = script.split("function watchElapsed(").nth(1).expect("shared timer");
+    let timer = timer.split("function screen(").next().unwrap();
+    assert!(timer.contains("performance.now()"));
+    assert!(script.contains("elapsed_seconds_open_at_query"));
+    assert!(timer.contains("baseSeconds + Math.floor((performance.now() - receivedAt) / 1000)"));
+    assert!(timer.contains("setInterval(update, 1000)"));
+    assert!(timer.contains("document.addEventListener(\"visibilitychange\""));
+    assert!(timer.contains("document.removeEventListener(\"visibilitychange\""));
+    assert!(timer.contains("clearInterval(interval)"));
+    assert!(!timer.contains("Date.now()"));
+    assert!(!timer.contains("opened_at"));
+    assert!(script.contains("String(minutes).padStart(2, \"0\")"));
+    assert!(script.contains("String(seconds).padStart(2, \"0\")"));
+}
+
+#[test]
+fn waiter_stopwatch_coexists_with_late_warning_and_stops_on_navigation() {
+    let script = include_str!("../static/app.js");
+    let waiter = script.split("async function floor(").nth(1).unwrap();
+    let list = waiter.split("async function renderOpen(").nth(1).unwrap();
+    let list = list.split("document.querySelector(\"#new-table-cancel\")").next().unwrap();
+    assert!(list.contains("const receivedAt = performance.now();"));
+    assert!(list.contains("item.elapsed_seconds_open_at_query"));
+    // The words stay and the stopwatch joins them, as in the kitchen. Putting
+    // the stopwatch in their place dropped "recién llegó" from this screen
+    // while the kitchen kept it, which is the drift the kitchen test catches.
+    assert!(list.contains("chipWait.textContent = waitLabel(item.minutes_open)"));
+    assert!(list.contains("chipElapsed.textContent = formatElapsed(item.elapsed_seconds_open_at_query)"));
+    assert!(list.contains("button.append(chipName, chipTotal, chipWait, chipElapsed)"));
+    assert!(list.contains("if ((Number(item.minutes_open) || 0) >= lateMinutes)"));
+    assert!(list.contains("button.classList.add(\"late\")"));
+    assert!(waiter.contains("watchElapsed(list, elapsedRows)"));
+    assert!(script.contains("if (stopElapsed) stopElapsed();"));
+}
+
+#[test]
+fn admin_keeps_opening_time_with_running_seconds_but_closed_duration_stays() {
+    let script = include_str!("../static/app.js");
+    let day = script.split("async function dayScreen(").nth(1).unwrap();
+    let day = day.split("async function floor(").next().unwrap();
+    assert!(day.contains("const receivedAt = performance.now();"));
+    assert!(day.contains("bill.elapsed_seconds_open_at_query"));
+    assert!(day.contains("const prefix = \"desde \" + (bill.opened_at || \"\") + \" · \";"));
+    assert!(day.contains("elapsed.textContent = prefix + formatElapsed(bill.elapsed_seconds_open_at_query)"));
+    assert!(day.contains("watchElapsed(box, elapsedRows)"));
+    assert!(day.contains("if (status === \"closed\")"));
+    assert!(day.contains("\"duró \" + lasted(bill.duration_minutes)"));
+    assert!(!day.contains("formatElapsed(bill.duration_minutes)"));
+}

@@ -113,7 +113,62 @@ function money(amount) {
   return new Intl.NumberFormat("es-CL", { style: "currency", currency: "CLP", maximumFractionDigits: 0 }).format(amount);
 }
 
+// The same wait the kitchen reads on a comanda: minutes up to an hour, hours
+// after. The stopwatch beside it says the seconds; this says what it means.
+function waitLabel(minutes) {
+  const value = Number(minutes) || 0;
+  if (value < 1) return "recién llegó";
+  if (value < 60) return value + " min";
+  const rest = value % 60;
+  return Math.floor(value / 60) + " h" + (rest ? " " + rest + " min" : "");
+}
+
+// One running stopwatch belongs to the visible screen, never to each table.
+let stopElapsed = null;
+function formatElapsed(value) {
+  const total = Math.max(0, Math.floor(Number(value) || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const clock = String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0");
+  return hours ? hours + ":" + clock : clock;
+}
+
+function watchElapsed(host, elapsedRows) {
+  if (stopElapsed) stopElapsed();
+  let interval = null;
+  const update = () => {
+    if (!host.isConnected) {
+      stop();
+      return;
+    }
+    for (const { element, baseSeconds, receivedAt, prefix } of elapsedRows) {
+      element.textContent = prefix + formatElapsed(baseSeconds + Math.floor((performance.now() - receivedAt) / 1000));
+    }
+  };
+  const visibility = () => {
+    if (document.hidden || !host.isConnected) {
+      clearInterval(interval);
+      interval = null;
+      if (!host.isConnected) stop();
+    } else {
+      update();
+      if (elapsedRows.length && interval === null) interval = setInterval(update, 1000);
+    }
+  };
+  function stop() {
+    clearInterval(interval);
+    interval = null;
+    document.removeEventListener("visibilitychange", visibility);
+    if (stopElapsed === stop) stopElapsed = null;
+  }
+  stopElapsed = stop;
+  document.addEventListener("visibilitychange", visibility);
+  visibility();
+}
+
 function screen(title, body, options = {}) {
+  if (stopElapsed) stopElapsed();
   app.replaceChildren();
   const shell = document.createElement("div");
   shell.className = options.panelClass === "selling" ? "shell selling" : "shell";
@@ -1495,6 +1550,9 @@ function setupScreen() {
       showError(error);
       return;
     }
+    if (!box.isConnected) return;
+    const receivedAt = performance.now();
+    const elapsedRows = [];
     // Without a date the branch answers for today and says nothing about it, so
     // the last known branch day is what names "Hoy" and "Ayer".
     if (report.date && report.is_today) state.branchToday = report.date;
@@ -1597,7 +1655,13 @@ function setupScreen() {
         meta.append(el("span", "", bill.waiter));
         if (bill.service === "takeaway" && status !== "closed") meta.append(el("span", "togo", "Para llevar"));
         meta.append(el("span", "", bill.items + (bill.items === 1 ? " producto" : " productos")));
-        if (status === "open") meta.append(el("span", "", "desde " + (bill.opened_at || "")));
+        if (status === "open") {
+          const elapsed = el("span", "");
+          const prefix = "desde " + (bill.opened_at || "") + " · ";
+          elapsed.textContent = prefix + formatElapsed(bill.elapsed_seconds_open_at_query);
+          meta.append(elapsed);
+          elapsedRows.push({ element: elapsed, baseSeconds: bill.elapsed_seconds_open_at_query, receivedAt, prefix });
+        }
         if (status === "closed") {
           meta.append(el("span", "", "cerró " + (bill.closed_at || "")));
           meta.append(el("span", "", "duró " + lasted(bill.duration_minutes)));
@@ -1713,6 +1777,7 @@ function setupScreen() {
       section.append(grid);
       box.append(section);
     }
+    watchElapsed(box, elapsedRows);
     // What sells most, ranked by units, with a bar for the share of each
     // product over the best seller. Only the head of the list is useful here.
     const sold = el("section", "now-group");
@@ -2664,16 +2729,13 @@ async function floor(options = {}) {
       lateMinutes = Number(settings.late_minutes) || 90;
     })
     .catch(() => {});
-  function waitLabel(minutes) {
-    const value = Number(minutes) || 0;
-    if (value < 1) return "recién llegó";
-    if (value < 60) return value + " min";
-    const rest = value % 60;
-    return Math.floor(value / 60) + " h" + (rest ? " " + rest + " min" : "");
-  }
   async function renderOpen() {
-    openTables = await api("GET", "/api/v1/bills/open" + branchQuery);
+    const tables = await api("GET", "/api/v1/bills/open" + branchQuery);
+    const receivedAt = performance.now();
     const list = document.querySelector("#open-bills");
+    if (!list || !list.isConnected) return;
+    openTables = tables;
+    const elapsedRows = [];
     list.replaceChildren();
     const add = document.createElement("button");
     add.type = "button";
@@ -2695,6 +2757,10 @@ async function floor(options = {}) {
       chipTotal.textContent = money(item.total);
       const chipWait = document.createElement("small");
       chipWait.textContent = waitLabel(item.minutes_open);
+      const chipElapsed = document.createElement("small");
+      chipElapsed.className = "elapsed";
+      chipElapsed.textContent = formatElapsed(item.elapsed_seconds_open_at_query);
+      elapsedRows.push({ element: chipElapsed, baseSeconds: item.elapsed_seconds_open_at_query, receivedAt, prefix: "" });
       // A table open for more than 90 minutes gets a warning band on top.
       if ((Number(item.minutes_open) || 0) >= lateMinutes) {
         button.classList.add("late");
@@ -2718,7 +2784,7 @@ async function floor(options = {}) {
       badge.textContent = String(number);
       badge.setAttribute("aria-label", isCounter ? "Mostrador" : "Llegó en el lugar " + number);
       button.prepend(badge);
-      button.append(chipName, chipTotal, chipWait);
+      button.append(chipName, chipTotal, chipWait, chipElapsed);
       if (adminMode && item.waiter) {
         const owner = document.createElement("small");
         owner.className = "chip-owner";
@@ -2746,6 +2812,7 @@ async function floor(options = {}) {
       };
       list.append(button);
     }
+    watchElapsed(list, elapsedRows);
   }
   document.querySelector("#new-table-cancel").onclick = () => {
     showTableForm(false);

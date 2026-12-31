@@ -1758,6 +1758,48 @@ async fn age_opening(bill: &str, minutes: i32) {
 }
 
 #[tokio::test]
+async fn running_bill_seconds_are_server_measured_and_stop_when_the_bill_ends() {
+    let _guard = lock().lock().await;
+    let app = app().await;
+    let admin = admin(&app).await;
+    let company = company(&app, &admin, "E01").await;
+    let branch = branch(&app, &admin, &company, "S01").await;
+    let burger = product(&app, &admin, &company, &branch, "Hamburguesa", 3500).await;
+    let waiter = waiter(&app, &admin, &company, &branch, "garzon").await;
+    let open = open_with_line(&app, &waiter, &burger, "Mesa abierta").await;
+    let closed = open_with_line(&app, &waiter, &burger, "Mesa cerrada").await;
+    let cancelled = open_with_line(&app, &waiter, &burger, "Mesa anulada").await;
+    age_opening(&open, 2).await;
+    send_existing_draft(&app, &waiter, &closed).await;
+    let (status, body) = call(&app, "POST", &format!("/api/v1/bills/{closed}/close"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(&app, "POST", &format!("/api/v1/bills/{cancelled}/cancel"), Some(&waiter), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, rows) = call(&app, "GET", "/api/v1/bills/open", Some(&waiter), None).await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], open);
+    let seconds = rows[0]["elapsed_seconds_open_at_query"].as_i64().expect("open seconds");
+    assert!(seconds >= 120, "{rows:?}");
+    assert_eq!(seconds / 60, rows[0]["minutes_open"].as_i64().unwrap());
+
+    let (status, day) = call(&app, "GET", &format!("/api/v1/branches/{branch}/day"), Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{day}");
+    let find = |id: &str| day["bills"].as_array().unwrap().iter().find(|bill| bill["id"] == id).unwrap().clone();
+    let running = find(&open);
+    let seconds = running["elapsed_seconds_open_at_query"].as_i64().expect("day open seconds");
+    assert!(seconds >= 120, "{running}");
+    assert_eq!(running["duration_minutes"], Value::Null);
+    for id in [&closed, &cancelled] {
+        let ended = find(id);
+        assert_eq!(ended["elapsed_seconds_open_at_query"], Value::Null, "{ended}");
+    }
+    assert!(find(&closed)["duration_minutes"].is_number());
+}
+
+#[tokio::test]
 async fn a_closed_table_shows_how_long_it_lasted_and_whether_it_was_to_go() {
     let _guard = lock().lock().await;
     let app = app().await;

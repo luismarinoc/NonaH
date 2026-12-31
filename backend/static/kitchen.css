@@ -79,6 +79,8 @@ li { background: var(--ink-950); border-color: var(--line); box-shadow: 0 1px 2p
 /* How long the kitchen has been waiting is the one number that decides what to
    cook next, so it stays the loudest thing in the card. */
 .waiting { display: block; font-size: 1.5rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+/* The running seconds sit beside the existing, more prominent waiting minutes. */
+.comanda-heading .elapsed { color: var(--muted); font-size: 0.95rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 
 .comanda-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.3rem 0.8rem; padding-bottom: 0.5rem; border-bottom: 2px solid currentColor; }
 .comanda-heading .table { margin-right: auto; }

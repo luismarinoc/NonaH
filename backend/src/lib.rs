@@ -484,6 +484,7 @@ async fn branch_day(
     let bills = sqlx::query_as::<_, DayBill>(
         "SELECT b.id, b.table_label, b.status, b.service, b.operation_number, u.username AS waiter,
                 CASE WHEN b.status = 'closed' THEN floor(extract(epoch FROM b.closed_at - b.created_at) / 60)::int END AS duration_minutes,
+                CASE WHEN b.status = 'open' THEN floor(extract(epoch FROM now() - b.created_at))::bigint END AS elapsed_seconds_open_at_query,
                 to_char(b.created_at AT TIME ZONE br.timezone, 'HH24:MI') AS opened_at,
                 to_char(b.closed_at AT TIME ZONE br.timezone, 'HH24:MI') AS closed_at,
                 COALESCE(sum(bl.quantity), 0)::int AS items,
@@ -556,6 +557,7 @@ async fn branch_day(
             "status": bill.status,
             "service": bill.service,
             "duration_minutes": bill.duration_minutes,
+            "elapsed_seconds_open_at_query": bill.elapsed_seconds_open_at_query,
             "operation_number": bill.operation_number,
             "waiter": bill.waiter,
             "opened_at": bill.opened_at,
@@ -762,6 +764,7 @@ struct DayBill {
     status: String,
     service: String,
     duration_minutes: Option<i32>,
+    elapsed_seconds_open_at_query: Option<i64>,
     operation_number: Option<String>,
     waiter: String,
     opened_at: Option<String>,
@@ -4268,6 +4271,7 @@ async fn open_bills(State(state): State<AppState>, headers: HeaderMap, Query(que
     let rows = sqlx::query_as::<_, OpenBill>(
         "SELECT b.id, b.table_label, b.service, u.username AS waiter, COALESCE(sum(bl.quantity * bl.unit_amount), 0)::bigint AS total,
                 floor(extract(epoch FROM now() - b.created_at) / 60)::int AS minutes_open,
+                floor(extract(epoch FROM now() - b.created_at))::bigint AS elapsed_seconds_open_at_query,
                 COALESCE(bool_or(bl.sent_at IS NULL AND bl.needs_kitchen), false) AS unsent
          FROM bills b
          JOIN users u ON u.id = b.created_by
@@ -4291,6 +4295,7 @@ async fn open_bills(State(state): State<AppState>, headers: HeaderMap, Query(que
         "waiter": row.waiter,
         "total": row.total,
         "minutes_open": row.minutes_open,
+        "elapsed_seconds_open_at_query": row.elapsed_seconds_open_at_query,
         "unsent": row.unsent
     })).collect::<Vec<_>>()))
     .into_response()
@@ -4304,6 +4309,7 @@ struct OpenBill {
     waiter: String,
     total: i64,
     minutes_open: i32,
+    elapsed_seconds_open_at_query: i64,
     /// Food on the table that the kitchen has not seen yet.
     unsent: bool,
 }
@@ -4432,9 +4438,10 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap, Query(
         Ok(scope) => scope,
         Err(response) => return response,
     };
-    let rows = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, String, i32, String, String, i32, i32, Option<Uuid>, Option<String>)>(
+    let rows = sqlx::query_as::<_, (Uuid, Uuid, Option<String>, String, i32, String, String, i32, i32, i64, Option<Uuid>, Option<String>)>(
         "SELECT bl.id, b.id, b.table_label, bl.name, bl.quantity, bl.note, b.service, bl.round,
                 GREATEST(0, floor(extract(epoch FROM (now() - bl.sent_at)) / 60))::integer,
+                GREATEST(0, floor(extract(epoch FROM now() - bl.sent_at)))::bigint,
                 bl.parent_line_id, parent.name
          FROM bills b
          JOIN bill_lines bl ON bl.bill_id = b.id
@@ -4450,7 +4457,7 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap, Query(
     let Ok(rows) = rows else {
         return internal();
     };
-    Json(json!(rows.iter().map(|(line_id, bill_id, table_label, name, quantity, note, service, round, minutes_waiting, parent_line_id, parent_name)| json!({
+    Json(json!(rows.iter().map(|(line_id, bill_id, table_label, name, quantity, note, service, round, minutes_waiting, elapsed_seconds_waiting_at_query, parent_line_id, parent_name)| json!({
         "id": line_id,
         "bill_id": bill_id,
         "table_label": table_label,
@@ -4460,6 +4467,7 @@ async fn kitchen_lines(State(state): State<AppState>, headers: HeaderMap, Query(
         "note": note,
         "round": round,
         "minutes_waiting": minutes_waiting,
+        "elapsed_seconds_waiting_at_query": elapsed_seconds_waiting_at_query,
         "parent_line_id": parent_line_id,
         "parent_name": parent_name
     })).collect::<Vec<_>>()))

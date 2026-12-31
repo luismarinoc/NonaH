@@ -256,11 +256,16 @@ async fn kitchen_waiting_time_starts_when_the_draft_is_sent() {
     let (status, lines, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
     assert_eq!(status, StatusCode::OK, "{lines}");
     assert_eq!(lines[0]["minutes_waiting"], 0);
+    let seconds = lines[0]["elapsed_seconds_waiting_at_query"].as_i64().expect("sent line seconds");
+    assert!((0..60).contains(&seconds), "{lines}");
     assert_eq!(lines[0]["round"], 1);
     shift_line_minutes(line_id, "sent_at", 20).await;
     let (status, aged, _) = call(&app, "GET", "/api/v1/kitchen/lines", Some(&kitchen), None).await;
     assert_eq!(status, StatusCode::OK, "{aged}");
     assert_eq!(aged[0]["minutes_waiting"], 20);
+    let seconds = aged[0]["elapsed_seconds_waiting_at_query"].as_i64().expect("aged line seconds");
+    assert!(seconds >= 1200, "{aged}");
+    assert_eq!(seconds / 60, aged[0]["minutes_waiting"].as_i64().unwrap());
 }
 
 #[tokio::test]
@@ -567,6 +572,50 @@ async fn cook_cannot_mark_a_draft_ready_before_it_is_sent() {
     assert_eq!(pending.as_array().unwrap().len(), 1);
     assert_eq!(pending[0]["id"], line);
     assert_eq!(pending[0]["quantity"], 2);
+}
+
+/// The stopwatch uses the server's whole seconds and only a monotonic local
+/// offset; the old waiting minutes and late-comanda count remain separate.
+#[test]
+fn kitchen_stopwatch_uses_server_seconds_without_replacing_waiting_minutes() {
+    let script = include_str!("../static/kitchen.js");
+    assert!(script.contains("function formatElapsed(value)"));
+    assert!(script.contains("const hours = Math.floor(total / 3600)"));
+    assert!(script.contains("String(minutes).padStart(2, \"0\") + \":\" + String(seconds).padStart(2, \"0\")"));
+    assert!(script.contains("return hours ? hours + \":\" + clock : clock"));
+    assert!(script.contains("const receivedAt = performance.now()"));
+    assert!(script.contains("baseSeconds: line.elapsed_seconds_waiting_at_query, receivedAt"));
+    assert!(script.contains("formatElapsed(baseSeconds + Math.floor((performance.now() - receivedAt) / 1000))"));
+    assert!(!script.contains("Date.now()"));
+    assert!(!script.contains("new Date("));
+    assert!(script.contains("waiting.textContent = waitLabel(line.minutes_waiting)"));
+    assert!(script.contains("line.minutes_waiting >= 15"));
+    assert!(script.contains("count(lateCount, \"comanda demorada\", \"comandas demoradas\")"));
+    assert!(script.contains("heading.append(waiting"));
+    assert!(script.contains("elapsed.textContent = formatElapsed(line.elapsed_seconds_waiting_at_query)"));
+    assert!(!script.contains("innerHTML"));
+}
+
+/// The recurring refresh and every way out of the board must release the old
+/// interval/listener before replacing cards. Hidden tabs do no ticking.
+#[test]
+fn kitchen_stopwatch_has_one_visible_screen_timer_and_cleans_up_on_refresh() {
+    let script = include_str!("../static/kitchen.js");
+    let watch = script.split("function watchElapsed(host, elapsedRows)").nth(1).expect("watcher");
+    let board = script.split("function clearBoard()").nth(1).expect("board reset");
+    let refresh = script.split("async function refresh()").nth(1).expect("refresh");
+    assert!(watch.contains("if (stopElapsed) stopElapsed()"));
+    assert!(watch.contains("if (document.hidden || !host.isConnected)"));
+    assert!(watch.contains("if (!host.isConnected) stop()"));
+    assert!(watch.contains("if (elapsedRows.length && interval === null) interval = setInterval(update, 1000)"));
+    assert!(watch.contains("clearInterval(interval)"));
+    assert!(watch.contains("document.removeEventListener(\"visibilitychange\", visibility)"));
+    assert!(watch.contains("document.addEventListener(\"visibilitychange\", visibility)"));
+    assert!(board.find("if (stopElapsed) stopElapsed()").unwrap() < board.find("linesNode.replaceChildren()").unwrap());
+    assert!(refresh.find("clearBoard()").unwrap() < refresh.find("for (const notice of voids)").unwrap());
+    assert!(refresh.contains("watchElapsed(zonesNode, elapsedRows)"));
+    assert!(script.contains("function toFrontDoor() {\n  if (stopElapsed) stopElapsed()"));
+    assert_eq!(script.matches("setInterval(update, 1000)").count(), 1);
 }
 
 #[test]

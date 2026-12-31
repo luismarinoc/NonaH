@@ -22,10 +22,55 @@ function waitLabel(minutes) {
   const rest = value % 60;
   return Math.floor(value / 60) + " h" + (rest ? " " + rest + " min" : "");
 }
+// One running stopwatch belongs to the visible board, never to each comanda.
+let stopElapsed = null;
+function formatElapsed(value) {
+  const total = Math.max(0, Math.floor(Number(value) || 0));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const clock = String(minutes).padStart(2, "0") + ":" + String(seconds).padStart(2, "0");
+  return hours ? hours + ":" + clock : clock;
+}
+
+function watchElapsed(host, elapsedRows) {
+  if (stopElapsed) stopElapsed();
+  let interval = null;
+  const update = () => {
+    if (!host.isConnected) {
+      stop();
+      return;
+    }
+    for (const { element, baseSeconds, receivedAt, prefix } of elapsedRows) {
+      element.textContent = prefix + formatElapsed(baseSeconds + Math.floor((performance.now() - receivedAt) / 1000));
+    }
+  };
+  const visibility = () => {
+    if (document.hidden || !host.isConnected) {
+      clearInterval(interval);
+      interval = null;
+      if (!host.isConnected) stop();
+    } else {
+      update();
+      if (elapsedRows.length && interval === null) interval = setInterval(update, 1000);
+    }
+  };
+  function stop() {
+    clearInterval(interval);
+    interval = null;
+    document.removeEventListener("visibilitychange", visibility);
+    if (stopElapsed === stop) stopElapsed = null;
+  }
+  stopElapsed = stop;
+  document.addEventListener("visibilitychange", visibility);
+  visibility();
+}
+
 const zonesNode = document.querySelector("#zones");
 
 // Forms and cancellations use #lines; the comandas live in the two zones.
 function clearBoard() {
+  if (stopElapsed) stopElapsed();
   linesNode.replaceChildren();
   document.querySelector("#room-lines").replaceChildren();
   document.querySelector("#togo-lines").replaceChildren();
@@ -60,6 +105,7 @@ async function api(method, path, body) {
 // One door for the whole house. Signing in, a temporary password and a revoked
 // session all belong to the front page, which already sends a cook here.
 function toFrontDoor() {
+  if (stopElapsed) stopElapsed();
   mode = "leaving";
   location.replace("/");
 }
@@ -180,6 +226,7 @@ async function refresh() {
     }
     if (!response.ok) throw new Error("No se pueden consultar las comandas.");
     const lines = await response.json();
+    const receivedAt = performance.now();
     const voidResponse = await fetch("/api/v1/kitchen/voids" + scope, {
       credentials: "include",
       headers: { "X-Nonah-Request": "1" },
@@ -191,6 +238,7 @@ async function refresh() {
     if (!voidResponse.ok) throw new Error("No se pueden consultar las anulaciones.");
     const voids = await voidResponse.json();
     if (asked !== scope || mode !== "lines") return;
+    const elapsedRows = [];
     clearBoard();
     for (const notice of voids) {
       const card = document.createElement("li");
@@ -265,6 +313,10 @@ async function refresh() {
         const waiting = document.createElement("span");
         waiting.className = "waiting";
         waiting.textContent = waitLabel(line.minutes_waiting);
+        const elapsed = document.createElement("span");
+        elapsed.className = "elapsed";
+        elapsed.textContent = formatElapsed(line.elapsed_seconds_waiting_at_query);
+        elapsedRows.push({ element: elapsed, baseSeconds: line.elapsed_seconds_waiting_at_query, receivedAt, prefix: "" });
         const heading = document.createElement("header");
         heading.className = "comanda-heading";
         heading.append(turn, table);
@@ -278,7 +330,7 @@ async function refresh() {
           again.title = "Esta mesa ya había pedido antes";
           heading.append(again);
         }
-        heading.append(waiting);
+        heading.append(waiting, elapsed);
         const items = document.createElement("ul");
         items.className = "comanda-lines";
         node.append(heading, items);
@@ -344,6 +396,7 @@ async function refresh() {
       (lines.length ? count(lines.length, "línea abierta", "líneas abiertas") : "No hay líneas abiertas.") +
       (lateCount ? ` · ${count(lateCount, "comanda demorada", "comandas demoradas")}` : "") +
       (voids.length ? ` · ${count(voids.length, "anulación pendiente", "anulaciones pendientes")}` : "");
+    watchElapsed(zonesNode, elapsedRows);
   } catch (error) {
     statusNode.textContent = error.message;
   }

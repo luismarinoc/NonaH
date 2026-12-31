@@ -512,6 +512,8 @@ li.empty, span.empty { padding: 0.3rem 0; border: 0; }
 .tables-zone .open-bills button strong { font-size: 1rem; }
 .tables-zone .open-bills button span { font-size: 0.85rem; color: var(--stone-200); }
 .tables-zone .open-bills button small { font-size: 0.72rem; color: var(--muted); }
+/* The wait says what it means; the stopwatch beside it says the seconds. */
+.tables-zone .open-bills button small.elapsed { font-weight: 700; font-variant-numeric: tabular-nums; }
 .tables-zone .open-bills button.active { background: var(--stone-100); color: var(--brand-indigo); border-color: var(--stone-100); }
 .tables-zone .open-bills button.active span,
 .tables-zone .open-bills button.active small { color: var(--ink-850); }
