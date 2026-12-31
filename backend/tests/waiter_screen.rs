@@ -1100,7 +1100,19 @@ fn the_branch_staff_is_only_looked_at_and_people_are_managed_in_users() {
         let start = script.find(from).unwrap();
         &script[start..start + script[start..].find(to).unwrap()]
     };
-    let staff = part("async function staffScreen(", "function periodScreen(");
+    // Cut at whatever screen comes next, not at the one that happened to be
+    // there: a new screen written in between used to drag its own forms into
+    // this reading and fail a rule it never broke.
+    let staff = {
+        let start = script.find("async function staffScreen(").unwrap();
+        let rest = &script[start..];
+        let end = ["\n  function ", "\n  async function "]
+            .iter()
+            .filter_map(|next| rest.find(next))
+            .min()
+            .expect("staffScreen is followed by another screen");
+        &rest[..end]
+    };
     for control in ["<form", "<input", "\"button\"", "\"POST\"", "Cortar acceso"] {
         assert!(!staff.contains(control), "Personal must not offer {control}");
     }

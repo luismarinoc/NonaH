@@ -1094,3 +1094,37 @@ button:active:not(:disabled) { transform: translateY(1px) scale(0.99); }
 /* A yes-or-no setting inside a sheet, on one line with its box. */
 .check { display: flex; align-items: center; gap: 0.5rem; }
 .check input { width: 1.1rem; height: 1.1rem; }
+
+/* Branch supplies: the warning is visible, but never disables an action. */
+.supplies-layout { display: grid; gap: 1.2rem; }
+.supply-section { display: grid; gap: 0.7rem; min-width: 0; }
+.supply-section h2 { margin: 0; font-size: var(--step-2); color: var(--brand-indigo); }
+.supply-section .hint { color: var(--muted); font-size: var(--step-1); }
+.supply-list { display: grid; gap: 0.5rem; }
+.supply-row, .supply-count-row, .supply-history-row {
+  display: grid;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: var(--round-md);
+  background: var(--ink-950);
+}
+.supply-row { border-left: 5px solid var(--line-strong); }
+.supply-low { border-left-color: var(--danger); background: var(--accent-soft); }
+.supply-warning { color: var(--danger-text); font-weight: 700; }
+.supply-detail { display: grid; gap: 0.15rem; }
+.supply-detail strong { font-size: var(--step-2); }
+.supply-detail span { font-variant-numeric: tabular-nums; }
+.supply-count-row { grid-template-columns: minmax(0, 1fr) minmax(8rem, 12rem) auto; }
+.supply-count-row input, .supply-form input, .supply-form select { min-height: 2.7rem; }
+.supply-count-row button { align-self: end; }
+.supply-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.6rem; align-items: end; }
+.supply-form button { min-height: 2.7rem; }
+.supply-form .check { align-self: center; }
+#supply-minimum-field[hidden] { display: none; }
+.supply-history-row { grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); font-variant-numeric: tabular-nums; }
+@media (max-width: 650px) {
+  .supply-count-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .supply-count-row .supply-detail { grid-column: 1 / -1; }
+}

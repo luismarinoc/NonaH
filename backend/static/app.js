@@ -674,6 +674,7 @@ function setupScreen() {
       ["Ahora en el local", () => dayScreen()],
       ["Cocina", () => location.assign("/kitchen.html?branch=" + encodeURIComponent(state.branchId))],
       ["Ventas por período", () => periodScreen()],
+      ["Insumos", () => suppliesScreen()],
     ]) {
       const button = document.createElement("button");
       button.textContent = item[0];
@@ -1442,6 +1443,224 @@ function setupScreen() {
       row.append(name, role);
       list.append(row);
     }
+  }
+
+  function suppliesScreen() {
+    screen("Insumos", `
+      <div class="supplies-layout">
+        <section class="supply-section" aria-labelledby="stock-title">
+          <div class="now-head"><h2 id="stock-title">Lo que queda en esta sucursal</h2><button type="button" class="back" id="stock-refresh">Actualizar</button></div>
+          <div id="supply-stock" class="supply-list" aria-live="polite"></div>
+        </section>
+        <section class="supply-section" aria-labelledby="closing-title">
+          <h2 id="closing-title">Conteo diario al cierre</h2>
+          <p class="hint">Solo los insumos críticos. Escribí lo que viste y guardá cada uno.</p>
+          <div id="supply-daily" class="supply-list"></div>
+        </section>
+        <section class="supply-section" aria-labelledby="weekly-title">
+          <h2 id="weekly-title">Contar otro insumo</h2>
+          <form id="supply-other" class="supply-form">
+            <label>Insumo<select name="supply_id" required></select></label>
+            <label>Lo que viste<input name="quantity" inputmode="decimal" required placeholder="Ej. 12"></label>
+            <button type="submit" class="primary">Guardar conteo</button>
+          </form>
+        </section>
+        <section class="supply-section" aria-labelledby="purchase-title">
+          <h2 id="purchase-title">Registrar compra</h2>
+          <form id="supply-purchase" class="supply-form">
+            <label>Insumo<select name="supply_id" required></select></label>
+            <label>Cantidad<input name="quantity" inputmode="decimal" required placeholder="Ej. 12"></label>
+            <label>Fecha<input name="date" type="date" required></label>
+            <label>Costo por unidad (opcional)<input name="unit_cost" type="number" min="0" step="1" placeholder="Pesos"></label>
+            <button type="submit" class="primary">Guardar compra</button>
+          </form>
+        </section>
+        <section class="supply-section" aria-labelledby="history-title">
+          <h2 id="history-title">Historial de conteos</h2>
+          <label>Elegí un insumo<select id="supply-history-pick"></select></label>
+          <div id="supply-history" class="supply-list" aria-live="polite"></div>
+        </section>
+        <section class="supply-section" aria-labelledby="new-supply-title">
+          <h2 id="new-supply-title">Nuevo insumo</h2>
+          <form id="supply-new" class="supply-form">
+            <label>Nombre<input name="name" maxlength="80" required placeholder="Ej. Pan de completo"></label>
+            <label>Unidad de compra<input name="unit" maxlength="40" required placeholder="Ej. unidad"></label>
+            <label>Tipo<select name="kind"><option value="countable">Contable</option><option value="by_hand">A mano</option></select></label>
+            <label class="check"><input name="critical" type="checkbox">Crítico: contar a diario</label>
+            <label id="supply-minimum-field" hidden>Mínimo<input name="minimum" inputmode="decimal" placeholder="Ej. 10"></label>
+            <button type="submit" class="primary">Crear insumo</button>
+          </form>
+        </section>
+      </div><p class="error" role="status"></p>`, {
+      back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }),
+      backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName,
+      branch: state.branchName, panelClass: "selling",
+    });
+    const branchPath = "/api/v1/branches/" + state.branchId;
+    const today = () => new Date().toISOString().slice(0, 10);
+    const el = (tag, className, text) => {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    };
+    const stockBox = document.querySelector("#supply-stock");
+    const dailyBox = document.querySelector("#supply-daily");
+    const historyBox = document.querySelector("#supply-history");
+    const historyPick = document.querySelector("#supply-history-pick");
+    const other = document.querySelector("#supply-other");
+    const purchase = document.querySelector("#supply-purchase");
+    const create = document.querySelector("#supply-new");
+    const minimumField = document.querySelector("#supply-minimum-field");
+    let supplies = [];
+
+    const choices = (select, items) => {
+      const selected = select.value;
+      select.replaceChildren();
+      for (const supply of items) {
+        const option = el("option", "", supply.name);
+        option.value = supply.id;
+        select.append(option);
+      }
+      if (items.some((supply) => supply.id === selected)) select.value = selected;
+    };
+    const recordCount = async (supplyId, seen, button) => {
+      button.disabled = true;
+      try {
+        // No date: the branch decides what today is. Near midnight the device
+        // can already be on the next day while the branch is still on this one.
+        await api("POST", "/api/v1/branches/" + state.branchId + "/counts", { supply_id: supplyId, quantity: seen.value.trim() });
+        seen.value = "";
+        await Promise.all([loadStock(), loadDaily(), loadHistory()]);
+        showOk("Conteo guardado.");
+      } catch (error) {
+        showError(error);
+      } finally {
+        button.disabled = false;
+      }
+    };
+    async function loadStock() {
+      const rows = await Promise.all(supplies.map(async (supply) => {
+        const stock = await api("GET", "/api/v1/branches/" + state.branchId + "/supplies/" + supply.id + "/stock");
+        return { supply, stock };
+      }));
+      if (!stockBox.isConnected) return;
+      stockBox.replaceChildren();
+      if (!rows.length) stockBox.append(el("p", "empty", "Todavía no hay insumos. Creá el primero más abajo."));
+      for (const { supply, stock } of rows) {
+        const low = supply.minimum !== null && Number(stock.quantity) < Number(supply.minimum);
+        const row = el("div", low ? "supply-row supply-low" : "supply-row");
+        const detail = el("div", "supply-detail");
+        detail.append(el("strong", "", supply.name), el("span", "", stock.quantity + " " + supply.unit));
+        if (low) detail.append(el("span", "supply-warning", "Bajo el mínimo · mínimo " + supply.minimum + " " + supply.unit));
+        row.append(detail);
+        stockBox.append(row);
+      }
+    }
+    async function loadDaily() {
+      const critical = await api("GET", "/api/v1/branches/" + state.branchId + "/daily-count");
+      if (!dailyBox.isConnected) return;
+      dailyBox.replaceChildren();
+      if (!critical.length) dailyBox.append(el("p", "empty", "No hay insumos críticos. Marcalos al crearlos."));
+      for (const supply of critical) {
+        const form = el("form", "supply-count-row");
+        const detail = el("div", "supply-detail");
+        detail.append(el("strong", "", supply.name), el("span", "", "Sistema: " + supply.expected_quantity + " " + supply.unit));
+        const label = el("label", "", "Lo que viste");
+        const seen = el("input");
+        seen.inputMode = "decimal";
+        seen.required = true;
+        seen.setAttribute("aria-label", "Lo que viste de " + supply.name);
+        label.append(seen);
+        const save = el("button", "primary", "Guardar");
+        save.type = "submit";
+        form.append(detail, label, save);
+        form.onsubmit = (event) => { event.preventDefault(); recordCount(supply.supply_id, seen, save); };
+        dailyBox.append(form);
+      }
+    }
+    async function loadHistory() {
+      const id = historyPick.value;
+      historyBox.replaceChildren();
+      if (!id) return;
+      const supply = supplies.find((entry) => entry.id === id);
+      const records = await api("GET", "/api/v1/branches/" + state.branchId + "/supplies/" + supply.id + "/counts");
+      if (!historyBox.isConnected || historyPick.value !== id) return;
+      if (!records.length) historyBox.append(el("p", "empty", "Todavía no hay conteos de este insumo."));
+      for (const record of records.slice().reverse()) {
+        const row = el("div", "supply-history-row");
+        row.append(el("strong", "", record.date), el("span", "", "Sistema: " + record.previous_quantity + " " + supply.unit),
+          el("span", "", "Visto: " + record.counted_quantity + " " + supply.unit),
+          el("span", "", "Diferencia: " + record.delta + " " + supply.unit));
+        historyBox.append(row);
+      }
+    }
+    const refresh = async () => {
+      try {
+        supplies = await api("GET", "/api/v1/companies/" + state.companyId + "/supplies");
+        if (!stockBox.isConnected) return;
+        choices(other.elements.supply_id, supplies);
+        choices(purchase.elements.supply_id, supplies);
+        choices(historyPick, supplies);
+        purchase.elements.date.value ||= today();
+        await Promise.all([loadStock(), loadDaily(), loadHistory()]);
+      } catch (error) {
+        showError(error);
+      }
+    };
+    document.querySelector("#stock-refresh").onclick = refresh;
+    historyPick.onchange = () => loadHistory().catch(showError);
+    other.onsubmit = (event) => {
+      event.preventDefault();
+      recordCount(other.elements.supply_id.value, other.elements.quantity, other.querySelector("button[type=submit]"));
+    };
+    purchase.onsubmit = async (event) => {
+      event.preventDefault();
+      const button = purchase.querySelector("button[type=submit]");
+      button.disabled = true;
+      try {
+        const cost = purchase.elements.unit_cost.value.trim();
+        await api("POST", "/api/v1/branches/" + state.branchId + "/purchases", {
+          supply_id: purchase.elements.supply_id.value, quantity: purchase.elements.quantity.value.trim(),
+          date: purchase.elements.date.value, ...(cost ? { unit_cost: Number(cost) } : {}),
+        });
+        purchase.elements.quantity.value = "";
+        purchase.elements.unit_cost.value = "";
+        await Promise.all([loadStock(), loadDaily()]);
+        showOk("Compra guardada.");
+      } catch (error) {
+        showError(error);
+      } finally {
+        button.disabled = false;
+      }
+    };
+    create.elements.critical.onchange = () => {
+      minimumField.hidden = !create.elements.critical.checked;
+      create.elements.minimum.required = create.elements.critical.checked;
+      if (minimumField.hidden) create.elements.minimum.value = "";
+    };
+    create.onsubmit = async (event) => {
+      event.preventDefault();
+      const button = create.querySelector("button[type=submit]");
+      button.disabled = true;
+      try {
+        const critical = create.elements.critical.checked;
+        await api("POST", "/api/v1/companies/" + state.companyId + "/supplies", {
+          name: create.elements.name.value.trim(), unit: create.elements.unit.value.trim(),
+          kind: create.elements.kind.value, critical,
+          ...(critical ? { minimum: create.elements.minimum.value.trim() } : {}),
+        });
+        create.reset();
+        create.elements.critical.onchange();
+        await refresh();
+        showOk("Insumo creado.");
+      } catch (error) {
+        showError(error);
+      } finally {
+        button.disabled = false;
+      }
+    };
+    refresh();
   }
 
   function periodScreen() {

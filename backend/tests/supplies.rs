@@ -345,6 +345,66 @@ async fn count_refuses_a_later_dated_movement_in_the_ledger() {
 
 // The branch screen uses the company catalogue only for names and settings;
 // quantities and mutations always use the selected branch.
+#[test]
+fn supply_screen_keeps_stock_and_actions_in_the_selected_branch() {
+    let script = include_str!("../static/app.js");
+    assert!(script.contains("[\"Insumos\", () => suppliesScreen()]"));
+    let screen = script.split("function suppliesScreen()").nth(1).expect("branch supplies screen");
+    let screen = screen.split("function periodScreen()").next().unwrap();
+    assert!(screen.contains("branch: state.branchName"));
+    assert!(screen.contains("/api/v1/companies/\" + state.companyId + \"/supplies"));
+    assert!(screen.contains("/api/v1/branches/\" + state.branchId + \"/supplies/\" + supply.id + \"/stock"));
+    assert!(screen.contains("/api/v1/branches/\" + state.branchId + \"/purchases"));
+    assert!(screen.contains("/api/v1/branches/\" + state.branchId + \"/counts"));
+    assert!(screen.contains("/api/v1/branches/\" + state.branchId + \"/supplies/\" + supply.id + \"/counts"));
+    assert!(!screen.contains("/api/v1/companies/\" + state.companyId + \"/stock"));
+    assert!(!screen.contains("innerHTML"));
+}
+
+#[test]
+fn closing_count_reads_critical_list_and_weekly_supplies_remain_countable() {
+    let script = include_str!("../static/app.js");
+    let screen = script.split("function suppliesScreen()").nth(1).expect("branch supplies screen");
+    let screen = screen.split("function periodScreen()").next().unwrap();
+    assert!(screen.contains("/api/v1/branches/\" + state.branchId + \"/daily-count"));
+    assert!(screen.contains("for (const supply of critical)"));
+    assert!(screen.contains("supply.expected_quantity"));
+    assert!(screen.contains("recordCount(supply.supply_id, seen, save)"));
+    assert!(screen.contains("supplies.map(async (supply)"));
+    assert!(screen.contains("recordCount(other.elements.supply_id.value, other.elements.quantity"));
+}
+
+#[test]
+fn existing_branch_menu_and_waiter_entry_remain_available() {
+    let script = include_str!("../static/app.js");
+    for entry in [
+        "[\"Personal\", () => staffScreen()]",
+        "[\"Ahora en el local\", () => dayScreen()]",
+        "[\"Cocina\", () => location.assign(\"/kitchen.html?branch=\" + encodeURIComponent(state.branchId))]",
+        "[\"Ventas por período\", () => periodScreen()]",
+    ] {
+        assert!(script.contains(entry), "missing branch entry: {entry}");
+    }
+    assert!(script.contains("return floor(me)"));
+}
+
+#[test]
+fn low_stock_is_only_a_visible_warning_and_never_a_sales_gate() {
+    let script = include_str!("../static/app.js");
+    let screen = script.split("function suppliesScreen()").nth(1).expect("branch supplies screen");
+    let screen = screen.split("function periodScreen()").next().unwrap();
+    assert!(screen.contains("Number(stock.quantity) < Number(supply.minimum)"));
+    assert!(screen.contains("Bajo el mínimo"));
+    assert!(screen.contains("supply-low"));
+    assert!(!screen.contains("/api/v1/bills"));
+    assert!(!script.contains("card"));
+    assert!(!script.contains("tarjeta"));
+    let css = include_str!("../static/app.css");
+    assert!(css.contains(".supply-low"));
+}
+
+// Existing product creation shares the company route group and authorization
+// convention, and must still behave as it did before these routes were added.
 #[tokio::test]
 async fn existing_product_creation_still_works() {
     let _guard = lock().lock().await;
