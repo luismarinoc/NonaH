@@ -125,6 +125,64 @@ async fn health_does_not_expose_the_database() {
 }
 
 #[tokio::test]
+async fn health_answers_a_stranger_without_naming_the_environment() {
+    let _guard = lock().lock().await;
+    let config = Config { app_env: "production".to_string(), ..test_config() };
+    let (app, _) = app(config).await;
+    let (status, body, _) = call(&app, "GET", "/health", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"status": "ok"}));
+}
+
+/// Logs in and out, and returns both raw `set-cookie` headers.
+async fn login_and_logout_cookies(config: Config) -> (String, String) {
+    let (app, _) = app(config).await;
+    let login = call_raw_cookie(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        Some(json!({"username": "admin", "password": "temporary-pass-12"})),
+    )
+    .await;
+    let session = login.split(';').next().unwrap().to_string();
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/logout")
+                .header("x-nonah-request", "1")
+                .header("cookie", session)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let logout = response.headers()["set-cookie"].to_str().unwrap().to_string();
+    (login, logout)
+}
+
+#[tokio::test]
+async fn logout_cookie_is_secure_whenever_the_login_cookie_is() {
+    let _guard = lock().lock().await;
+    let production = Config { app_env: "production".to_string(), ..test_config() };
+    let https = Config { app_url: "https://nonah.example".to_string(), ..test_config() };
+    for config in [production, https] {
+        let (login, logout) = login_and_logout_cookies(config).await;
+        assert!(login.ends_with("; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200; Secure"), "{login}");
+        assert_eq!(logout, "nonah_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure");
+    }
+}
+
+#[tokio::test]
+async fn local_cookies_stay_usable_over_plain_http() {
+    let _guard = lock().lock().await;
+    let (login, logout) = login_and_logout_cookies(test_config()).await;
+    assert!(login.ends_with("; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200"), "{login}");
+    assert_eq!(logout, "nonah_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0");
+}
+
+#[tokio::test]
 async fn login_rejects_unknown_and_wrong_password_the_same_way() {
     let _guard = lock().lock().await;
     let (app, _) = app(test_config()).await;

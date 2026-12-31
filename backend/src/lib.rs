@@ -207,8 +207,10 @@ async fn require_csrf(request: Request<axum::body::Body>, next: Next) -> Respons
     next.run(request).await
 }
 
-async fn health(State(state): State<AppState>) -> Json<Value> {
-    Json(json!({ "status": "ok", "env": state.config.app_env }))
+/// Answers without a session because the container healthcheck needs it, so it
+/// says nothing a stranger could use.
+async fn health() -> Json<Value> {
+    Json(json!({ "status": "ok" }))
 }
 
 #[derive(Deserialize)]
@@ -317,7 +319,7 @@ async fn login(State(state): State<AppState>, Json(body): Json<LoginBody>) -> Re
     .into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
-        session_cookie(&token, &state.config).parse().unwrap(),
+        session_cookie(&token, 43200, &state.config).parse().unwrap(),
     );
     response
 }
@@ -3508,9 +3510,7 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let mut response = Json(json!({ "logged_out": true })).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
-        "nonah_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0"
-            .parse()
-            .unwrap(),
+        session_cookie("", 0, &state.config).parse().unwrap(),
     );
     response
 }
@@ -5194,13 +5194,13 @@ fn token_hash(secret: &str, token: &str) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
-fn session_cookie(token: &str, config: &Config) -> String {
+fn session_cookie(token: &str, max_age: u32, config: &Config) -> String {
     let secure = if config.app_env == "production" || config.app_url.starts_with("https://") {
         "; Secure"
     } else {
         ""
     };
-    format!("nonah_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200{secure}")
+    format!("nonah_session={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}{secure}")
 }
 
 fn conflicts(body: &Value, field: &str, expected: Uuid) -> bool {
