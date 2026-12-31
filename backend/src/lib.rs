@@ -180,6 +180,18 @@ async fn revalidate(mut response: Response) -> Response {
         .entry(header::CACHE_CONTROL)
         .or_insert(header::HeaderValue::from_static("no-cache"));
     response
+        .headers_mut()
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(header::HeaderValue::from_static("default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"));
+    response
+        .headers_mut()
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(header::HeaderValue::from_static("nosniff"));
+    response
+        .headers_mut()
+        .entry(header::REFERRER_POLICY)
+        .or_insert(header::HeaderValue::from_static("same-origin"));
+    response
 }
 
 async fn require_csrf(request: Request<axum::body::Body>, next: Next) -> Response {

@@ -922,6 +922,30 @@ async fn draft_closes_only_after_sending_or_removing_before_close() {
     }
 }
 
+fn screen_app() -> axum::Router {
+    let pool = PgPoolOptions::new()
+        .connect_lazy("postgresql://localhost/unused")
+        .expect("lazy pool");
+    router(pool, test_config())
+}
+
+#[tokio::test]
+async fn served_waiter_screen_has_security_headers() {
+    let app = screen_app();
+    let response = app
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    for (name, expected) in [
+        ("content-security-policy", "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"),
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "same-origin"),
+    ] {
+        assert_eq!(response.headers().get(name).and_then(|value| value.to_str().ok()), Some(expected), "{name}");
+    }
+}
+
 #[test]
 fn production_guide_never_reuses_the_database_for_tests() {
     let guide = include_str!("../../PUBLICAR.md");
@@ -929,6 +953,28 @@ fn production_guide_never_reuses_the_database_for_tests() {
     for required in ["APP_ENV=production", "DATABASE_URL=", "APP_URL=", "SESSION_SECRET="] {
         assert!(guide.contains(required), "missing {required}");
     }
+}
+
+#[tokio::test]
+async fn served_waiter_screen_still_revalidates() {
+    let app = screen_app();
+    let response = app
+        .oneshot(Request::builder().uri("/app.js").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers().get("cache-control").and_then(|value| value.to_str().ok()), Some("no-cache"));
+}
+
+#[tokio::test]
+async fn local_waiter_screen_does_not_send_hsts() {
+    let app = screen_app();
+    let response = app
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get("strict-transport-security").is_none());
 }
 
 #[tokio::test]
