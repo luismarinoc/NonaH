@@ -37,10 +37,16 @@ APP_ENV=production
 PORT=8080
 BIND_ADDRESS=0.0.0.0
 DATABASE_URL=PEGÁ_ACÁ_LA_DIRECCIÓN_DEL_PASO_1
-TEST_DATABASE_URL=PEGÁ_ACÁ_LA_MISMA_DIRECCIÓN
+APP_URL=https://nonah.midominio.cl
+SESSION_SECRET=ELEGÍ_UNA_CLAVE_LARGA_DE_32_O_MÁS_CARACTERES
 BOOTSTRAP_ADMIN_USERNAME=admin
 BOOTSTRAP_ADMIN_PASSWORD=ELEGÍ_UNA_CLAVE_DE_12_O_MÁS
 ```
+
+   En `APP_URL`, poné la dirección completa de tu dominio con `https://`, la
+   misma que vas a configurar en **Domains**. Para `SESSION_SECRET`, elegí una
+   clave distinta de la del administrador y de al menos 32 caracteres. No
+   necesitás una base de datos de pruebas para publicar la aplicación.
 
 6. En **Domains**, tocá **Add Domain**:
    - **Host**: tu dominio, por ejemplo `nonah.midominio.cl`

@@ -922,6 +922,15 @@ async fn draft_closes_only_after_sending_or_removing_before_close() {
     }
 }
 
+#[test]
+fn production_guide_never_reuses_the_database_for_tests() {
+    let guide = include_str!("../../PUBLICAR.md");
+    assert!(!guide.contains("TEST_DATABASE_URL"));
+    for required in ["APP_ENV=production", "DATABASE_URL=", "APP_URL=", "SESSION_SECRET="] {
+        assert!(guide.contains(required), "missing {required}");
+    }
+}
+
 #[tokio::test]
 async fn screens_ask_the_browser_to_revalidate_after_an_update() {
     let _guard = lock().lock().await;
