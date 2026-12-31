@@ -118,6 +118,10 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/me/active-branch", post(activate_branch))
         .route("/api/v1/cash-sessions/open", post(open_cash))
         .route("/api/v1/operations/ping", post(ping))
+        .route("/api/v1/companies/{id}/supplies", get(list_supplies).post(create_supply))
+        .route("/api/v1/companies/{id}/supplies/{supply_id}", get(get_supply))
+        .route("/api/v1/branches/{id}/purchases", post(create_purchase))
+        .route("/api/v1/branches/{id}/supplies/{supply_id}/stock", get(supply_stock))
         .route("/api/v1/companies/{id}/products", get(company_products).post(create_product))
         .route("/api/v1/companies/{id}/prices", post(set_company_price))
         .route("/api/v1/companies/{id}/categories", get(list_categories).post(create_category))
@@ -1990,6 +1994,177 @@ async fn ping(
     )
     .await;
     Json(json!({ "company_id": company_id, "branch_id": branch_id })).into_response()
+}
+
+// Quantities are exact decimal units (up to three fractional places). Never
+// round a float or treat fractional kilos as integer CLP.
+fn supply_quantity(raw: &str, positive: bool) -> Result<&str, Response> {
+    let valid = raw.split_once('.').map_or_else(
+        || !raw.is_empty() && raw.len() <= 13 && raw.bytes().all(|c| c.is_ascii_digit()),
+        |(whole, fraction)| !whole.is_empty() && whole.len() <= 13 && whole.bytes().all(|c| c.is_ascii_digit())
+            && (1..=3).contains(&fraction.len()) && fraction.bytes().all(|c| c.is_ascii_digit()),
+    );
+    if !valid || (positive && raw.bytes().all(|c| c == b'0' || c == b'.')) {
+        return Err(error_response(StatusCode::BAD_REQUEST, "INVALID_QUANTITY", "Quantity must be a positive decimal with up to three places"));
+    }
+    Ok(raw)
+}
+
+#[derive(Deserialize)]
+struct SupplyBody {
+    name: String,
+    unit: String,
+    kind: String,
+    critical: bool,
+    minimum: Option<String>,
+}
+
+async fn supply_row(state: &AppState, company_id: Uuid, supply_id: Uuid) -> Result<Option<Value>, sqlx::Error> {
+    let row = sqlx::query_as::<_, (Uuid, String, String, String, bool, Option<String>)>(
+        "SELECT id, name, unit, kind, critical, minimum::text FROM supplies WHERE company_id = $1 AND id = $2",
+    ).bind(company_id).bind(supply_id).fetch_optional(&state.pool).await?;
+    Ok(row.map(|(id, name, unit, kind, critical, minimum)| json!({
+        "id": id, "company_id": company_id, "name": name, "unit": unit,
+        "kind": kind, "critical": critical, "minimum": minimum
+    })))
+}
+
+async fn create_supply(State(state): State<AppState>, headers: HeaderMap, Path(company_id): Path<Uuid>, Json(body): Json<SupplyBody>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await { return not_found(); }
+    let name = body.name.trim();
+    let unit = body.unit.trim();
+    if name.is_empty() || name.chars().count() > 80 || unit.is_empty() || unit.chars().count() > 40
+        || !matches!(body.kind.as_str(), "countable" | "by_hand")
+        || body.critical != body.minimum.is_some() {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_SUPPLY", "Invalid supply name, unit, kind or minimum");
+    }
+    if let Some(minimum) = body.minimum.as_deref() {
+        if let Err(response) = supply_quantity(minimum, false) { return response; }
+    }
+    let id = Uuid::new_v4();
+    let inserted = sqlx::query(
+        "INSERT INTO supplies (id, company_id, name, unit, kind, critical, minimum)
+         SELECT $1, id, $3, $4, $5, $6, $7::numeric FROM companies WHERE id = $2 AND status = 'active'",
+    ).bind(id).bind(company_id).bind(name).bind(unit).bind(&body.kind).bind(body.critical)
+        .bind(body.minimum.as_deref()).execute(&state.pool).await;
+    match inserted {
+        Ok(done) if done.rows_affected() == 0 => return not_found(),
+        Ok(_) => {},
+        Err(error) if is_unique_violation(&error) => return error_response(StatusCode::CONFLICT, "CONFLICT", "Supply already exists"),
+        Err(_) => return internal(),
+    }
+    match supply_row(&state, company_id, id).await {
+        Ok(Some(row)) => created(row),
+        _ => internal(),
+    }
+}
+
+async fn get_supply(State(state): State<AppState>, headers: HeaderMap, Path((company_id, supply_id)): Path<(Uuid, Uuid)>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await { return not_found(); }
+    match supply_row(&state, company_id, supply_id).await {
+        Ok(Some(row)) => Json(row).into_response(),
+        Ok(None) => not_found(),
+        Err(_) => internal(),
+    }
+}
+
+async fn list_supplies(State(state): State<AppState>, headers: HeaderMap, Path(company_id): Path<Uuid>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await { return not_found(); }
+    let rows = sqlx::query_as::<_, (Uuid, String, String, String, bool, Option<String>)>(
+        "SELECT id, name, unit, kind, critical, minimum::text FROM supplies WHERE company_id = $1 ORDER BY name",
+    ).bind(company_id).fetch_all(&state.pool).await;
+    match rows {
+        Ok(rows) => Json(json!(rows.into_iter().map(|(id, name, unit, kind, critical, minimum)| json!({
+            "id": id, "company_id": company_id, "name": name, "unit": unit,
+            "kind": kind, "critical": critical, "minimum": minimum
+        })).collect::<Vec<_>>())).into_response(),
+        Err(_) => internal(),
+    }
+}
+
+// Branch and supply must be from the same company. Never trust an id in the
+// body to switch company scope, even for a platform administrator.
+async fn supply_branch(state: &AppState, actor: &Actor, branch_id: Uuid, supply_id: Uuid, allow_supervisor: bool) -> Result<Uuid, Response> {
+    let company = sqlx::query_scalar::<_, Uuid>(
+        "SELECT company_id FROM branches WHERE id = $1 AND status = 'active'",
+    ).bind(branch_id).fetch_optional(&state.pool).await.map_err(|_| internal())?.ok_or_else(not_found)?;
+    if !actor.is_platform_admin && !company_admin(state, actor.user_id, company).await
+        && !(allow_supervisor && has_branch_role(state, actor.user_id, company, branch_id, "supervisor").await) {
+        return Err(not_found());
+    }
+    let found = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM supplies WHERE id = $1 AND company_id = $2)",
+    ).bind(supply_id).bind(company).fetch_one(&state.pool).await.map_err(|_| internal())?;
+    if !found { return Err(not_found()); }
+    Ok(company)
+}
+
+#[derive(Deserialize)]
+struct PurchaseBody {
+    supply_id: Uuid,
+    quantity: String,
+    date: String,
+    unit_cost: Option<i32>,
+}
+
+async fn create_purchase(State(state): State<AppState>, headers: HeaderMap, Path(branch_id): Path<Uuid>, Json(body): Json<PurchaseBody>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    let company_id = match supply_branch(&state, &actor, branch_id, body.supply_id, false).await {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    if let Err(response) = supply_quantity(&body.quantity, true) { return response; }
+    if body.unit_cost.is_some_and(|cost| cost < 0) {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_COST", "Unit cost must be zero or more");
+    }
+    let date = match chrono::NaiveDate::parse_from_str(&body.date, "%Y-%m-%d") {
+        Ok(date) if date.format("%Y-%m-%d").to_string() == body.date => date,
+        _ => return error_response(StatusCode::BAD_REQUEST, "INVALID_DATE", "Date must be YYYY-MM-DD"),
+    };
+    let id = Uuid::new_v4();
+    // Purchases and counts lock the same catalogue row before changing stock.
+    let mut tx = match state.pool.begin().await { Ok(tx) => tx, Err(_) => return internal() };
+    if sqlx::query("SELECT id FROM supplies WHERE id = $1 AND company_id = $2 FOR UPDATE")
+        .bind(body.supply_id).bind(company_id).fetch_optional(&mut *tx).await.is_err() { return internal(); }
+    let inserted = sqlx::query_scalar::<_, String>(
+        "INSERT INTO supply_movements (id, company_id, branch_id, supply_id, kind, delta, occurred_on, unit_cost)
+         SELECT $1, s.company_id, $2, s.id, 'purchase', $4::numeric, $5, $6
+         FROM supplies s JOIN branches b ON b.id = $2 AND b.company_id = s.company_id AND b.status = 'active'
+         WHERE s.id = $3 AND s.company_id = $7
+         RETURNING delta::text",
+    ).bind(id).bind(branch_id).bind(body.supply_id).bind(&body.quantity).bind(date).bind(body.unit_cost).bind(company_id)
+        .fetch_optional(&mut *tx).await;
+    match inserted {
+        Ok(Some(quantity)) => {
+            if tx.commit().await.is_err() { return internal(); }
+            created(json!({
+            "id": id, "supply_id": body.supply_id, "branch_id": branch_id,
+            "quantity": quantity,
+            "date": body.date, "unit_cost": body.unit_cost
+        }))
+        },
+        Ok(None) => not_found(),
+        Err(_) => internal(),
+    }
+}
+
+async fn supply_stock(State(state): State<AppState>, headers: HeaderMap, Path((branch_id, supply_id)): Path<(Uuid, Uuid)>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    let company_id = match supply_branch(&state, &actor, branch_id, supply_id, false).await {
+        Ok(company) => company,
+        Err(response) => return response,
+    };
+    let quantity = sqlx::query_scalar::<_, String>(
+        "SELECT COALESCE(sum(delta), 0::numeric(16,3))::numeric(16,3)::text FROM supply_movements
+         WHERE company_id = $1 AND branch_id = $2 AND supply_id = $3",
+    ).bind(company_id).bind(branch_id).bind(supply_id).fetch_one(&state.pool).await;
+    match quantity {
+        Ok(quantity) => Json(json!({ "supply_id": supply_id, "branch_id": branch_id, "quantity": quantity })).into_response(),
+        Err(_) => internal(),
+    }
 }
 
 #[derive(Deserialize)]
