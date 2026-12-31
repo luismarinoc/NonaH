@@ -42,8 +42,8 @@ that keeps the screen open for days must still revalidate `app.js`.
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
-| T1 | S1, S2 | PUBLICAR.md stops pointing the suite at production | |
-| T2 | S3, S4, S5, S6 | The response headers, in the revalidate layer | |
+| T1 | S1, S2 | PUBLICAR.md stops pointing the suite at production | f20ec5b |
+| T2 | S3, S4, S5, S6 | The response headers, in the revalidate layer | 9362ff3 |
 
 ## Log
 
