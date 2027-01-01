@@ -1614,3 +1614,19 @@ fn admin_keeps_opening_time_with_running_seconds_but_closed_duration_stays() {
     assert!(day.contains("\"duró \" + lasted(bill.duration_minutes)"));
     assert!(!day.contains("formatElapsed(bill.duration_minutes)"));
 }
+
+#[test]
+fn each_person_has_an_access_history_button() {
+    let script = include_str!("../static/app.js");
+    let from = script.find("async function loadPeople(").unwrap();
+    let to = from + script[from..].find("async function accessScreen(").expect("access screen");
+    assert!(script[from..to].contains("\"Historial\""));
+    assert!(script[from..to].contains("accessScreen(item, person)"));
+    let screen = &script[to..to + script[to..].find("\n  }\n").unwrap()];
+    assert!(screen.contains("/access"));
+    for label in ["Clave equivocada", "Bloqueado por muchos errores", "Salió", "Sesión cerrada", "Sesión vencida", "Sigue abierta"] {
+        assert!(screen.contains(label), "{label}");
+    }
+    // The device text comes from the visitor: it never becomes markup.
+    assert!(!screen.contains("innerHTML"));
+}

@@ -905,6 +905,12 @@ button.primary:hover, .builder button.add:hover { background: var(--accent-hover
 .person-role select { min-height: 2.6rem; }
 .person-role .hint:empty { display: none; }
 .person-subtitle { margin-top: 0.2rem; }
+
+.access-list { display: grid; gap: 0.6rem; }
+.access-row { display: grid; gap: 0.3rem; background: var(--ink-950); border: 1px solid var(--line); border-radius: var(--round-md); padding: 0.8rem 0.9rem; overflow-wrap: anywhere; }
+.access-row.refused { border-left: 4px solid var(--danger); }
+.access-row .hint { margin: 0; }
+.access-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.2rem 0.8rem; font-variant-numeric: tabular-nums; }
 .assign-row { grid-template-columns: minmax(0, 1fr) auto; }
 
 .branch-sheet { position: static; max-width: 36rem; }

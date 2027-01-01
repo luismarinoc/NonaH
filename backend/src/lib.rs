@@ -98,6 +98,7 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/companies/{id}/summary", get(company_summary))
         .route("/api/v1/companies/{id}/users", get(company_users))
         .route("/api/v1/companies/{id}/users/{user_id}/role", post(set_user_role))
+        .route("/api/v1/companies/{id}/users/{user_id}/access", get(user_access))
         .route("/api/v1/branches/{id}/day", get(branch_day))
         .route("/api/v1/branches/{id}/period", get(branch_period))
         .route("/api/v1/branches/{id}/period/export", get(branch_period_export))
@@ -234,11 +235,21 @@ struct LoginBody {
     password: String,
 }
 
-async fn login(State(state): State<AppState>, Json(body): Json<LoginBody>) -> Response {
+async fn login(State(state): State<AppState>, headers: HeaderMap, Json(body): Json<LoginBody>) -> Response {
     let username = body.username.trim().to_lowercase();
-    let correlation = Uuid::new_v4();
     if username.is_empty() || !password_acceptable(&body.password) {
         let _ = verify_password(&body.password, dummy_hash());
+        // Too short to be anybody's password, so it does not count towards the
+        // lock, but the history has to show that somebody tried.
+        if !username.is_empty() {
+            let user = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = $1")
+                .bind(&username)
+                .fetch_optional(&state.pool)
+                .await
+                .ok()
+                .flatten();
+            let _ = audit_access(&state.pool, &headers, "auth.login", user, None, "denied", Some("invalid")).await;
+        }
         return credentials();
     }
 
@@ -270,19 +281,14 @@ async fn login(State(state): State<AppState>, Json(body): Json<LoginBody>) -> Re
             .bind(&username)
             .execute(&state.pool)
             .await;
-        let _ = audit(
-            &state.pool,
-            user.as_ref().map(|user| user.id),
-            None,
-            None,
-            "auth.login",
-            None,
-            None,
-            "denied",
-            Some(if locked { "locked" } else { "invalid" }),
-            correlation,
-        )
-        .await;
+        let reason = if locked {
+            "locked"
+        } else if user.as_ref().is_some_and(|user| user.status != "active") {
+            "disabled"
+        } else {
+            "invalid"
+        };
+        let _ = audit_access(&state.pool, &headers, "auth.login", user.as_ref().map(|user| user.id), None, "denied", Some(reason)).await;
         return credentials();
     }
 
@@ -313,19 +319,7 @@ async fn login(State(state): State<AppState>, Json(body): Json<LoginBody>) -> Re
         .bind(&username)
         .execute(&state.pool)
         .await;
-    let _ = audit(
-        &state.pool,
-        Some(user.id),
-        None,
-        None,
-        "auth.login",
-        Some("session"),
-        Some(session_id),
-        "ok",
-        None,
-        correlation,
-    )
-    .await;
+    let _ = audit_access(&state.pool, &headers, "auth.login", Some(user.id), Some(session_id), "ok", None).await;
 
     let mut response = Json(json!({
         "username": user.username,
@@ -3518,10 +3512,15 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(actor) = actor(&state, &headers).await else {
         return revoked();
     };
-    let _ = sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL")
+    let left = sqlx::query("UPDATE sessions SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL")
         .bind(actor.session_id)
         .execute(&state.pool)
         .await;
+    // Written down only when this request ended the session: the history must
+    // not say somebody left when they were closed out, or never got out.
+    if left.is_ok_and(|done| done.rows_affected() == 1) {
+        let _ = audit_access(&state.pool, &headers, "auth.logout", Some(actor.user_id), Some(actor.session_id), "ok", None).await;
+    }
     let mut response = Json(json!({ "logged_out": true })).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
@@ -5196,6 +5195,166 @@ async fn audit(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+/// Entries and exits, with where they came from.
+async fn audit_access(
+    pool: &PgPool,
+    headers: &HeaderMap,
+    action: &str,
+    user_id: Option<Uuid>,
+    session_id: Option<Uuid>,
+    result: &str,
+    reason: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let device = headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.chars().take(300).collect::<String>());
+    sqlx::query(
+        "INSERT INTO audit_events
+         (id, actor_user_id, action, object_type, object_id, result, reason, correlation_id, client_ip, user_agent)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(user_id)
+    .bind(action)
+    .bind(session_id.map(|_| "session"))
+    .bind(session_id)
+    .bind(result)
+    .bind(reason)
+    .bind(Uuid::new_v4())
+    .bind(client_ip(headers))
+    .bind(device)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The last address is the one our own proxy wrote; the visitor can invent
+/// everything before it. Only for showing: nothing is allowed or refused by it.
+fn client_ip(headers: &HeaderMap) -> Option<String> {
+    let forwarded = headers.get_all("x-forwarded-for").iter().next_back()?.to_str().ok()?;
+    let address = forwarded.rsplit(',').next()?.trim().parse::<std::net::IpAddr>().ok()?;
+    Some(address.to_string())
+}
+
+/// A name a person recognises. Order matters: every browser claims to be the
+/// ones that came before it.
+fn device_name(user_agent: &str) -> String {
+    let first = |names: &[(&str, &'static str)]| {
+        names.iter().find(|(mark, _)| user_agent.contains(mark)).map(|(_, name)| *name)
+    };
+    let browser = first(&[
+        ("Edg", "Edge"),
+        ("OPR/", "Opera"),
+        ("SamsungBrowser", "Samsung Internet"),
+        ("Firefox", "Firefox"),
+        ("FxiOS", "Firefox"),
+        ("Chrome", "Chrome"),
+        ("CriOS", "Chrome"),
+        ("Safari", "Safari"),
+    ]);
+    let system = first(&[
+        ("iPhone", "iPhone"),
+        ("iPad", "iPad"),
+        ("Android", "Android"),
+        ("Windows", "Windows"),
+        ("CrOS", "Chromebook"),
+        // An iPad asks for the desktop version by default and says it is a Mac.
+        ("Macintosh", if browser == Some("Safari") { "Mac o iPad" } else { "Mac" }),
+        ("Linux", "Linux"),
+    ]);
+    match (browser, system) {
+        (Some(browser), Some(system)) => format!("{browser} en {system}"),
+        (Some(name), None) | (None, Some(name)) => name.to_string(),
+        (None, None) => "Dispositivo desconocido".to_string(),
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct AccessRow {
+    kind: String,
+    at: String,
+    client_ip: Option<String>,
+    user_agent: Option<String>,
+    exit: Option<String>,
+    exit_at: Option<String>,
+}
+
+async fn user_access(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((company_id, user_id)): Path<(Uuid, Uuid)>,
+) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else {
+        return gate(&state, &headers).await;
+    };
+    if !actor.is_platform_admin {
+        return forbidden();
+    }
+    let username = sqlx::query_scalar::<_, String>(
+        "SELECT u.username FROM users u
+         JOIN company_memberships m ON m.user_id = u.id
+         WHERE u.id = $1 AND m.company_id = $2",
+    )
+    .bind(user_id)
+    .bind(company_id)
+    .fetch_optional(&state.pool)
+    .await;
+    let username = match username {
+        Ok(Some(username)) => username,
+        Ok(None) => return not_found(),
+        Err(_) => return internal(),
+    };
+    // Whatever came first ended the session: revoking one that had already
+    // expired does not mean the person was still inside.
+    let rows = sqlx::query_as::<_, AccessRow>(
+        "WITH zone AS (
+             SELECT COALESCE((SELECT timezone FROM branches WHERE company_id = $2 AND status = 'active' ORDER BY name LIMIT 1), 'UTC') AS name
+         )
+         SELECT CASE WHEN e.result = 'ok' THEN 'entered'
+                     WHEN e.reason IN ('locked', 'disabled') THEN e.reason
+                     ELSE 'wrong_password' END AS kind,
+                to_char(e.created_at AT TIME ZONE zone.name, 'DD-MM-YYYY HH24:MI') AS at,
+                e.client_ip, e.user_agent,
+                CASE WHEN s.id IS NULL THEN NULL
+                     WHEN s.revoked_at <= s.expires_at AND EXISTS (
+                         SELECT 1 FROM audit_events o WHERE o.action = 'auth.logout' AND o.object_id = s.id
+                     ) THEN 'logout'
+                     WHEN s.revoked_at <= s.expires_at THEN 'closed'
+                     WHEN s.expires_at <= now() THEN 'expired'
+                     ELSE 'open' END AS exit,
+                CASE WHEN s.revoked_at <= s.expires_at OR s.expires_at <= now()
+                     THEN to_char(LEAST(s.revoked_at, s.expires_at) AT TIME ZONE zone.name, 'DD-MM-YYYY HH24:MI') END AS exit_at
+         FROM audit_events e
+         CROSS JOIN zone
+         LEFT JOIN sessions s ON s.id = e.object_id
+         WHERE e.action = 'auth.login' AND e.actor_user_id = $1
+         ORDER BY e.created_at DESC, e.id
+         LIMIT 100",
+    )
+    .bind(user_id)
+    .bind(company_id)
+    .fetch_all(&state.pool)
+    .await;
+    let Ok(rows) = rows else {
+        return internal();
+    };
+    let events = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "kind": row.kind,
+                "at": row.at,
+                "ip": row.client_ip,
+                "device": row.user_agent.as_deref().map(device_name),
+                "exit": row.exit,
+                "exit_at": row.exit_at,
+            })
+        })
+        .collect::<Vec<_>>();
+    Json(json!({ "username": username, "events": events })).into_response()
 }
 
 fn new_token() -> String {

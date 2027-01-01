@@ -1000,3 +1000,158 @@ async fn a_supervisor_watches_the_branch_and_touches_nothing() {
     }
 
 }
+
+const IPAD: &str = "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
+const WINDOWS_CHROME: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+
+async fn enter_from(app: &axum::Router, username: &str, password: &str, forwarded: &str, device: &str) -> (StatusCode, Option<String>) {
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/login")
+        .header("x-nonah-request", "1")
+        .header("content-type", "application/json")
+        .header("x-forwarded-for", forwarded)
+        .header("user-agent", device)
+        .body(Body::from(json!({"username": username, "password": password}).to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let cookie = response
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .and_then(|part| part.strip_prefix("nonah_session="))
+        .map(str::to_string);
+    (response.status(), cookie)
+}
+
+async fn access(app: &axum::Router, cookie: &str, company: &str, user: &str) -> (StatusCode, Value) {
+    let (status, body, _) = call(app, "GET", &format!("/api/v1/companies/{company}/users/{user}/access"), Some(cookie), None).await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn access_history_tells_failures_origin_and_exit() {
+    let _guard = lock().lock().await;
+    let (app, pool) = app(test_config()).await;
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "nonah").await;
+    let branch = create_branch(&app, &admin, &company, "centro").await;
+    create_staff(&app, &admin, &company, &branch, "pedro", "waiter").await;
+    let pedro = pedro_user_id(&app, &admin, "pedro").await;
+
+    // The visitor invents the first address; our proxy writes the last one.
+    let (short, _) = enter_from(&app, "pedro", "corta", "1.1.1.1, 200.10.20.30", WINDOWS_CHROME).await;
+    assert_eq!(short, StatusCode::UNAUTHORIZED);
+    let (wrong, _) = enter_from(&app, "pedro", "wrong-password-12", "200.10.20.31", WINDOWS_CHROME).await;
+    assert_eq!(wrong, StatusCode::UNAUTHORIZED);
+    let (entered, cookie) = enter_from(&app, "pedro", "changed-password-12", "2800:300::7", IPAD).await;
+    assert_eq!(entered, StatusCode::OK);
+
+    let (status, body) = access(&app, &admin, &company, &pedro).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["username"], "pedro");
+    let events = body["events"].as_array().unwrap();
+    assert_eq!(events.len(), 4, "{body}");
+    assert_eq!(events[0]["kind"], "entered");
+    assert_eq!(events[0]["ip"], "2800:300::7");
+    assert_eq!(events[0]["device"], "Safari en iPad");
+    assert_eq!(events[0]["exit"], "open");
+    assert!(events[0]["exit_at"].is_null());
+    assert_eq!(events[1]["kind"], "wrong_password");
+    assert_eq!(events[1]["ip"], "200.10.20.31");
+    assert!(events[1]["exit"].is_null());
+    assert_eq!(events[2]["kind"], "wrong_password");
+    assert_eq!(events[2]["ip"], "200.10.20.30");
+    assert_eq!(events[2]["device"], "Chrome en Windows");
+    // The first entry of all came with no proxy and no device.
+    assert_eq!(events[3]["kind"], "entered");
+    assert!(events[3]["ip"].is_null() && events[3]["device"].is_null());
+
+    let (left, _, _) = call(&app, "POST", "/api/v1/auth/logout", cookie.as_deref(), None).await;
+    assert_eq!(left, StatusCode::OK);
+    let (_, body) = access(&app, &admin, &company, &pedro).await;
+    assert_eq!(body["events"][0]["exit"], "logout");
+    // Shown in the time of the branch, not in the time of the server.
+    let expected = sqlx::query_scalar::<_, String>(
+        "SELECT to_char(max(revoked_at) AT TIME ZONE 'America/Santiago', 'DD-MM-YYYY HH24:MI') FROM sessions WHERE user_id = $1::uuid",
+    )
+    .bind(&pedro)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(body["events"][0]["exit_at"], expected.as_str());
+
+    // A closed tab never says goodbye: the session ends when it expires, even
+    // if something revokes it later.
+    sqlx::query("UPDATE sessions SET expires_at = created_at + interval '1 second', revoked_at = now() + interval '1 hour' WHERE user_id = $1::uuid AND revoked_at IS NULL")
+        .bind(&pedro)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let (_, body) = access(&app, &admin, &company, &pedro).await;
+    assert_eq!(body["events"][3]["exit"], "expired", "{body}");
+}
+
+#[tokio::test]
+async fn access_history_names_closed_sessions_and_locked_or_disabled_people() {
+    let mut config = test_config();
+    config.login_max_attempts = 1;
+    let _guard = lock().lock().await;
+    let (app, _) = app(config).await;
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "nonah").await;
+    let branch = create_branch(&app, &admin, &company, "centro").await;
+    create_staff(&app, &admin, &company, &branch, "pedro", "waiter").await;
+    let pedro = pedro_user_id(&app, &admin, "pedro").await;
+
+    // A short password is written down but does not bring the lock closer.
+    enter_from(&app, "pedro", "corta", "200.1.1.1", IPAD).await;
+    let (still_in, _) = enter_from(&app, "pedro", "changed-password-12", "200.1.1.1", IPAD).await;
+    assert_eq!(still_in, StatusCode::OK);
+    enter_from(&app, "pedro", "wrong-password-12", "200.1.1.1", IPAD).await;
+    enter_from(&app, "pedro", "changed-password-12", "200.1.1.1", IPAD).await;
+    let (_, body) = access(&app, &admin, &company, &pedro).await;
+    assert_eq!(body["events"][0]["kind"], "locked");
+    assert_eq!(body["events"][1]["kind"], "wrong_password");
+
+    let (reset, _, _) = call(&app, "POST", &format!("/api/v1/users/{pedro}/password"), Some(&admin), Some(json!({"temporary_password": "another-pass-12"}))).await;
+    assert_eq!(reset, StatusCode::OK);
+    let (_, body) = access(&app, &admin, &company, &pedro).await;
+    assert_eq!(body["events"][2]["kind"], "entered");
+    assert_eq!(body["events"][2]["exit"], "closed");
+
+    let (disabled, _, _) = call(&app, "POST", &format!("/api/v1/users/{pedro}/disable"), Some(&admin), None).await;
+    assert_eq!(disabled, StatusCode::OK);
+    let (refused, _) = enter_from(&app, "pedro", "another-pass-12", "200.1.1.1", IPAD).await;
+    assert_eq!(refused, StatusCode::UNAUTHORIZED);
+    let (_, body) = access(&app, &admin, &company, &pedro).await;
+    assert_eq!(body["events"][0]["kind"], "disabled");
+}
+
+#[tokio::test]
+async fn access_history_is_only_for_the_platform_administrator() {
+    let _guard = lock().lock().await;
+    let (app, pool) = app(test_config()).await;
+    let admin = login_changed(&app).await;
+    let company = create_company(&app, &admin, "nonah").await;
+    let other = create_company(&app, &admin, "otra").await;
+    let branch = create_branch(&app, &admin, &company, "centro").await;
+    let waiter = create_staff(&app, &admin, &company, &branch, "pedro", "waiter").await;
+    let boss = create_staff(&app, &admin, &company, &branch, "jefa", "waiter").await;
+    let pedro = pedro_user_id(&app, &admin, "pedro").await;
+    sqlx::query("UPDATE company_memberships SET role = 'company_admin' WHERE user_id = (SELECT id FROM users WHERE username = 'jefa')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for cookie in [&waiter, &boss] {
+        let (status, body) = access(&app, cookie, &company, &pedro).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body["events"].is_null());
+    }
+    let (stranger, _, _) = call(&app, "GET", &format!("/api/v1/companies/{company}/users/{pedro}/access"), None, None).await;
+    assert_eq!(stranger, StatusCode::UNAUTHORIZED);
+    let (elsewhere, _) = access(&app, &admin, &other, &pedro).await;
+    assert_eq!(elsewhere, StatusCode::NOT_FOUND);
+}

@@ -1215,7 +1215,11 @@ function setupScreen() {
           showError(error);
         }
       };
-      tile.append(change, reset);
+      const history = el("button", "back", "Historial");
+      history.type = "button";
+      history.setAttribute("aria-label", "Historial de acceso de " + person.username);
+      history.onclick = () => accessScreen(item, person);
+      tile.append(history, change, reset);
       // There is no way back from here, so the first tap only asks.
       const cut = el("button", "back", "Cortar acceso");
       cut.type = "button";
@@ -1238,6 +1242,50 @@ function setupScreen() {
       };
       tile.append(cut);
       box.append(tile);
+    }
+  }
+
+  // When somebody entered, from where and how it ended. The device text comes
+  // from the visitor, so everything is written as text.
+  async function accessScreen(item, person) {
+    screen("Historial de " + person.username, `
+      <p class="hint">Los últimos 100 ingresos e intentos, del más nuevo al más viejo.</p>
+      <div id="access" class="access-list" aria-live="polite"></div>
+      <p class="error"></p>`, {
+      back: () => usersScreen(item),
+      backLabel: "Usuarios",
+      home: goHome,
+      homeLabel: "Inicio",
+      eyebrow: item.company.name,
+    });
+    const list = document.querySelector("#access");
+    let events;
+    try {
+      ({ events } = await api("GET", "/api/v1/companies/" + item.company.id + "/users/" + person.id + "/access"));
+    } catch (error) {
+      showError(error);
+      return;
+    }
+    const kinds = { entered: "Entró", wrong_password: "Clave equivocada", locked: "Bloqueado por muchos errores", disabled: "Intentó entrar sin acceso" };
+    const exits = { logout: "Salió", closed: "Sesión cerrada", expired: "Sesión vencida", open: "Sigue abierta" };
+    const line = (tag, className, text) => {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      node.textContent = text;
+      return node;
+    };
+    if (events.length === 0) list.append(line("p", "empty", "Todavía no hay ingresos de esta persona."));
+    for (const event of events) {
+      const row = document.createElement("article");
+      row.className = "access-row" + (event.kind === "entered" ? "" : " refused");
+      const head = document.createElement("div");
+      head.className = "access-head";
+      head.append(line("strong", "", kinds[event.kind] || event.kind), line("span", "", event.at));
+      row.append(head);
+      const origin = [event.ip && "IP " + event.ip, event.device].filter(Boolean).join(" · ");
+      row.append(line("span", "hint", origin || "Sin datos de origen"));
+      if (event.exit) row.append(line("span", "", exits[event.exit] + (event.exit_at ? ": " + event.exit_at : "")));
+      list.append(row);
     }
   }
 
