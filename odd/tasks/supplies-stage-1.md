@@ -161,3 +161,6 @@ was used. Stage 2 has to change those words.
   los productos en el inventario. Me gustaría tener lo mismo en la parte de compras,
   que yo solo escoja el producto y agregue los valores que compré.» The dropdown of
   L13 is replaced by the same buttons and search the inventory uses.
+- L16: Luis: «Necesito que los [insumos] que están ahora creados, los que están ahora,
+  porque borré algunos, los pases a productivo.» Migration 029 carries the 19 names
+  of that moment, without quantities and without touching what production has.
