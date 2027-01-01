@@ -1101,36 +1101,52 @@ button:active:not(:disabled) { transform: translateY(1px) scale(0.99); }
 .check { display: flex; align-items: center; gap: 0.5rem; }
 .check input { width: 1.1rem; height: 1.1rem; }
 
-/* Branch supplies: the warning is visible, but never disables an action. */
-.supplies-layout { display: grid; gap: 1.2rem; }
-.supply-section { display: grid; gap: 0.7rem; min-width: 0; }
-.supply-section h2 { margin: 0; font-size: var(--step-2); color: var(--brand-indigo); }
-.supply-section .hint { color: var(--muted); font-size: var(--step-1); }
-.supply-list { display: grid; gap: 0.5rem; }
-.supply-row, .supply-count-row, .supply-history-row {
+/* Branch supplies: one line each, so the whole list fits on a tablet. The
+   warning is visible, but never disables an action. */
+.supplies { display: grid; gap: 0.7rem; width: 100%; max-width: 44rem; margin: 0 auto; }
+.supplies h2 { margin: 0; font-size: var(--step-1); color: var(--brand-indigo); }
+.supplies input:not([type="checkbox"]), .supplies select, .supplies button { min-height: 2.75rem; padding: 0.3rem 0.7rem; }
+.supply-line { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.6rem; align-items: end; }
+.supply-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.6rem; align-items: end; }
+.supplies [hidden] { display: none; }
+/* Buying on one side and what was bought on the other, using the whole screen. */
+.buy-now { display: grid; gap: 0.7rem; align-content: start; }
+#buy-editing { margin: 0; font-weight: 700; }
+.supply-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0.5rem 0.5rem 0.8rem 1.5rem; }
+.supply-edited { margin: 0; padding: 0.25rem 0.5rem 0 1.5rem; font-size: var(--step-0); color: var(--muted); }
+@media (min-width: 900px) {
+  .buy-screen:not(.buy-alone) { max-width: none; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.6rem; align-items: start; }
+}
+#buy-done, #count-close { justify-self: stretch; min-height: 3.25rem; font-size: var(--step-2); }
+.count-box { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem; align-items: center; margin: 0; padding: 0.8rem; border: 2px solid var(--brand-indigo); border-radius: var(--round-md); }
+.count-box .supply-about, .count-box label { grid-column: 1 / -1; }
+.count-box .supply-about strong { font-size: var(--step-2); }
+.count-box label { grid-template-columns: minmax(0, 1fr) 9rem; align-items: center; }
+.count-box input { font-size: var(--step-2); text-align: right; }
+/* Picking a supply looks the same when buying and when counting. */
+.supply-search { width: 100%; }
+#buy-now:empty, #count-now:empty { display: none; }
+.supply-picks { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
+.supply-trip { border-top: 1px solid var(--line); }
+.supply-trip summary { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 0.8rem; align-items: center; min-height: 2.75rem; padding: 0.3rem 0.5rem; cursor: pointer; font-variant-numeric: tabular-nums; }
+.supply-trip summary::after { content: "Ver"; color: var(--brand-indigo); text-decoration: underline; }
+.supply-trip[open] summary::after { content: "Cerrar"; }
+.supply-bought { display: flex; justify-content: space-between; gap: 0.8rem; padding: 0.25rem 0.5rem 0.25rem 1.5rem; }
+.supply-table h2 { padding-bottom: 0.3rem; }
+.supply-row, .supply-past {
   display: grid;
-  gap: 0.6rem;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0.8rem;
   align-items: center;
-  padding: 0.65rem 0.8rem;
-  border: 1px solid var(--line);
-  border-radius: var(--round-md);
-  background: var(--ink-950);
+  margin: 0;
+  padding: 0.3rem 0.5rem;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
 }
-.supply-row { border-left: 5px solid var(--line-strong); }
-.supply-low { border-left-color: var(--danger); background: var(--accent-soft); }
-.supply-warning { color: var(--danger-text); font-weight: 700; }
-.supply-detail { display: grid; gap: 0.15rem; }
-.supply-detail strong { font-size: var(--step-2); }
-.supply-detail span { font-variant-numeric: tabular-nums; }
-.supply-count-row { grid-template-columns: minmax(0, 1fr) minmax(8rem, 12rem) auto; }
-.supply-count-row input, .supply-form input, .supply-form select { min-height: 2.7rem; }
-.supply-count-row button { align-self: end; }
-.supply-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 0.6rem; align-items: end; }
-.supply-form button { min-height: 2.7rem; }
-.supply-form .check { align-self: center; }
-#supply-minimum-field[hidden] { display: none; }
-.supply-history-row { grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); font-variant-numeric: tabular-nums; }
-@media (max-width: 650px) {
-  .supply-count-row { grid-template-columns: minmax(0, 1fr) auto; }
-  .supply-count-row .supply-detail { grid-column: 1 / -1; }
-}
+.supply-about { display: grid; line-height: 1.2; }
+.supply-about span { font-size: var(--step-0); color: var(--muted); }
+.supply-low { background: var(--accent-soft); box-shadow: inset 4px 0 var(--danger); }
+.supply-low .supply-about span { color: var(--danger-text); font-weight: 700; }
+.supply-past { grid-template-columns: 6.5rem minmax(0, 1fr) auto; min-height: 2.4rem; }
+/* What was saved, or refused, has to be seen from any row. */
+.supplies + .error:not(:empty) { position: sticky; bottom: 0.6rem; margin: 0; padding: 0.6rem 0.9rem; border: 1px solid var(--line-strong); border-radius: var(--round-md); background: var(--ink-950); }

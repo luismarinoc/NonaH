@@ -27,7 +27,7 @@ company administrator, a waiter and a supervisor are refused by the server.
 
 | ID | Specs | Route | Commit |
 | --- | --- | --- | --- |
-| T1 | S1-S5 | Migration 024, login and logout events, endpoint and screen | same commit as this file |
+| T1 | S1-S5 | Migration 024, login and logout events, endpoint and screen | 838b980 |
 
 ## Log
 

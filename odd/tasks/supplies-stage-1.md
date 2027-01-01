@@ -51,6 +51,35 @@ the stock says.
 S9. The screens are for the owner and the branch, not for the waiter. Nothing
 in the selling flow changes in this stage.
 
+S10. Luis: «Yo tengo que ser un mantenedor de insumos. Yo coloco el nombre y ya.
+Solo es para agregar eso y listo.» Adding one asks only for its name, and the
+system proposes none. Unit, quantity, warning and deletion are under «Editar». A
+supply with purchases or counts is not deleted.
+
+S12. Luis: «si mi inventario tiene 10 y yo hago una compra y meto 3, ya tengo que
+tener 13 [...] En las compras tiene que salir un listado de los productos que
+aparecen ahí. Yo decidí: "De este compro tanto".» Stock is what there was plus what was bought.
+
+S13. Luis: «un buscador que escriba. Si yo quiero pan de hamburguesa, yo escribo
+"pan" y filtra. Yo lo coloco, digo la cantidad que compré y voy haciendo como una
+lista de mercado. Y al final digo: "Compra lista". Y lo compré y lo registro en
+una hora, se guarda el historial de quién lo compró». A list is recorded whole or
+not at all, once, with its time and its user, and the history shows both.
+
+S14. Luis: «necesito ahora después la de inventario, que tiene que hacer el cierre
+del día. Y esa también tiene que ser fácil.» «Inventario» asks for one supply at a
+time, saves the whole count once with its time and user, and leaves alone what was
+not counted.
+
+S15. Luis: «También necesito que las compras puedan ser editadas y borradas. Una
+pantalla completa, como todo un profesional.» A recorded purchase is corrected or
+deleted as a whole; a count made after it keeps its quantity; what it said before,
+who changed it and when stay in `supply_purchase_changes`.
+
+S11. Quantities are read and typed as in Chile: a comma for decimals, a point
+for thousands. The date of a purchase is the day of the device, never the
+universal one, which at night is already tomorrow.
+
 ## Tasks
 
 | ID | Specs | Route | Commit |
@@ -58,6 +87,9 @@ in the selling flow changes in this stage.
 | T1 | S1-S5 | Supplies and purchases: model, migration, API | 177d4ac |
 | T2 | S6, S7 | Counts and the history they replace | ee7cdbf |
 | T3 | S4, S8, S9 | The branch screen: what is left, what is below minimum | c06178d |
+| T4 | S10-S13 | Supplies by name, purchases as a market list with history, correcting and deleting | same commit as this line |
+| T5 | S14 | Inventory closing with history | same commit as this line |
+| T6 | S15 | Edit and delete purchases, two-column screen | same commit as this line |
 
 ## Log
 
@@ -89,8 +121,43 @@ history stage 2 needs. `products.removables` and `products.choices` are free
 text, so no ingredient structure exists to reuse. Extras are already their own
 line with their own product, so an extra portion is already countable.
 
+L8. Luis, on 2026-12-31: «El tema de inventario no lo entiendo. Los insumos son
+pocos. Aparece una lista de insumos y está vacía; no sé dónde llenar los
+insumos. No estás ayudándome mucho. Necesito que tengas un rol profesional y que
+me ayudes a cubrir las partes que yo desconozco.» The form to create a supply was
+the last of six sections, under five empty ones. What the owner does not know is
+ours to propose, not a blank field to fill in.
+
+L9. A first version of T4 with a long checklist was refused the same day: «No,
+está muy mal y muy grande.» It also was shown over invented data, and he took it
+for a new system: «no entiendo por qué no veo mi sesión anterior». Show him his
+own data.
+
+L10. The second version offered suggested names: «Está mal. Tú no me puedes dar
+los temas.» They are gone, and so are the unit and the quantity from the form.
+The screen no longer splits supplies into nightly and weekly; the branch still
+answers `daily-count`. The price of a purchase stays in the API, off the screen.
+
+L11. One box per supply was refused with 36 of them: «La ventana de compra está
+horrible. Tiene que ser dinámica y rápida.» S13 replaces it.
+
+L13. A field alone was half of it: «si yo no me lo sé, tener la lista de los
+productos. Así como un combo [...] Que yo presione un clic y aparece un listado,
+pero yo lo puedo escribir y van saliendo.» The field opens the whole list.
+
+L12. Sales do not deduct supplies yet, so a closing reads the difference as what
+was used. Stage 2 has to change those words.
+
 ## Stages after this one
 
 2. Link a product to the countable supplies it consumes, and deduct on close.
 3. Suggested consumption for by-hand supplies, compared against the count.
 4. Purchase price and cost per product.
+- L14: independent review of T6 (by reading, no database) found three defects, each
+  reproduced by a test and fixed: a deleted purchase sent again was reported as
+  saved; PUT and DELETE skipped the header POST requires (now every unsafe method);
+  a purchase that waited for a count looked older than it (migration 028).
+- L15: Luis, over a screenshot of the supplies to count: «Me gustó mucho cómo consigo
+  los productos en el inventario. Me gustaría tener lo mismo en la parte de compras,
+  que yo solo escoja el producto y agregue los valores que compré.» The dropdown of
+  L13 is replaced by the same buttons and search the inventory uses.

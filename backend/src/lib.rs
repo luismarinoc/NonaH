@@ -9,7 +9,7 @@ use tower_http::services::ServeDir;
 use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, Request, StatusCode},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use serde::Deserialize;
@@ -121,8 +121,12 @@ pub fn router(pool: PgPool, config: Config) -> Router {
         .route("/api/v1/cash-sessions/open", post(open_cash))
         .route("/api/v1/operations/ping", post(ping))
         .route("/api/v1/companies/{id}/supplies", get(list_supplies).post(create_supply))
-        .route("/api/v1/companies/{id}/supplies/{supply_id}", get(get_supply))
+        .route("/api/v1/companies/{id}/supplies/{supply_id}", get(get_supply).put(update_supply).delete(delete_supply))
         .route("/api/v1/branches/{id}/purchases", post(create_purchase))
+        .route("/api/v1/branches/{id}/purchase-lists", get(list_purchases).post(create_purchase_list))
+        .route("/api/v1/branches/{id}/purchase-lists/{purchase_id}", put(update_purchase_list).delete(delete_purchase_list))
+        .route("/api/v1/branches/{id}/closings", get(list_closings).post(create_closing))
+        .route("/api/v1/branches/{id}/supplies", get(list_branch_supplies))
         .route("/api/v1/branches/{id}/counts", post(create_count))
         .route("/api/v1/branches/{id}/daily-count", get(daily_count))
         .route("/api/v1/branches/{id}/supplies/{supply_id}/counts", get(supply_counts))
@@ -211,7 +215,7 @@ async fn require_https(https: bool, mut response: Response) -> Response {
 }
 
 async fn require_csrf(request: Request<axum::body::Body>, next: Next) -> Response {
-    if request.method() == axum::http::Method::POST
+    if !request.method().is_safe()
         && request.headers().get("x-nonah-request").is_none()
     {
         return error_response(
@@ -2055,19 +2059,25 @@ async fn supply_row(state: &AppState, company_id: Uuid, supply_id: Uuid) -> Resu
     })))
 }
 
-async fn create_supply(State(state): State<AppState>, headers: HeaderMap, Path(company_id): Path<Uuid>, Json(body): Json<SupplyBody>) -> Response {
-    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
-    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await { return not_found(); }
+/// Creating and correcting a supply obey the same rules.
+fn checked_supply(body: &SupplyBody) -> Result<(&str, &str), Response> {
     let name = body.name.trim();
     let unit = body.unit.trim();
     if name.is_empty() || name.chars().count() > 80 || unit.is_empty() || unit.chars().count() > 40
         || !matches!(body.kind.as_str(), "countable" | "by_hand")
         || body.critical != body.minimum.is_some() {
-        return error_response(StatusCode::BAD_REQUEST, "INVALID_SUPPLY", "Invalid supply name, unit, kind or minimum");
+        return Err(error_response(StatusCode::BAD_REQUEST, "INVALID_SUPPLY", "Invalid supply name, unit, kind or minimum"));
     }
     if let Some(minimum) = body.minimum.as_deref() {
-        if let Err(response) = supply_quantity(minimum, false) { return response; }
+        supply_quantity(minimum, false)?;
     }
+    Ok((name, unit))
+}
+
+async fn create_supply(State(state): State<AppState>, headers: HeaderMap, Path(company_id): Path<Uuid>, Json(body): Json<SupplyBody>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await { return not_found(); }
+    let (name, unit) = match checked_supply(&body) { Ok(checked) => checked, Err(response) => return response };
     let id = Uuid::new_v4();
     let inserted = sqlx::query(
         "INSERT INTO supplies (id, company_id, name, unit, kind, critical, minimum)
@@ -2083,6 +2093,42 @@ async fn create_supply(State(state): State<AppState>, headers: HeaderMap, Path(c
     match supply_row(&state, company_id, id).await {
         Ok(Some(row)) => created(row),
         _ => internal(),
+    }
+}
+
+async fn update_supply(State(state): State<AppState>, headers: HeaderMap, Path((company_id, supply_id)): Path<(Uuid, Uuid)>, Json(body): Json<SupplyBody>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await { return not_found(); }
+    let (name, unit) = match checked_supply(&body) { Ok(checked) => checked, Err(response) => return response };
+    let updated = sqlx::query(
+        "UPDATE supplies SET name = $3, unit = $4, kind = $5, critical = $6, minimum = $7::numeric WHERE id = $1 AND company_id = $2",
+    ).bind(supply_id).bind(company_id).bind(name).bind(unit).bind(&body.kind).bind(body.critical)
+        .bind(body.minimum.as_deref()).execute(&state.pool).await;
+    match updated {
+        Ok(done) if done.rows_affected() == 0 => return not_found(),
+        Ok(_) => {},
+        Err(error) if is_unique_violation(&error) => return error_response(StatusCode::CONFLICT, "CONFLICT", "Supply already exists"),
+        Err(_) => return internal(),
+    }
+    match supply_row(&state, company_id, supply_id).await {
+        Ok(Some(row)) => Json(row).into_response(),
+        _ => internal(),
+    }
+}
+
+/// Only a supply nobody bought or counted goes away: the ledger is never cut.
+async fn delete_supply(State(state): State<AppState>, headers: HeaderMap, Path((company_id, supply_id)): Path<(Uuid, Uuid)>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    if !actor.is_platform_admin && !company_admin(&state, actor.user_id, company_id).await { return not_found(); }
+    let deleted = sqlx::query("DELETE FROM supplies WHERE id = $1 AND company_id = $2")
+        .bind(supply_id).bind(company_id).execute(&state.pool).await;
+    match deleted {
+        Ok(done) if done.rows_affected() == 0 => not_found(),
+        Ok(_) => Json(json!({ "id": supply_id })).into_response(),
+        // The movements table refuses to lose the supply it points at.
+        Err(sqlx::Error::Database(error)) if error.is_foreign_key_violation() =>
+            error_response(StatusCode::CONFLICT, "CONFLICT", "Supply already has movements"),
+        Err(_) => internal(),
     }
 }
 
@@ -2155,9 +2201,11 @@ async fn create_purchase(State(state): State<AppState>, headers: HeaderMap, Path
     let mut tx = match state.pool.begin().await { Ok(tx) => tx, Err(_) => return internal() };
     if sqlx::query("SELECT id FROM supplies WHERE id = $1 AND company_id = $2 FOR UPDATE")
         .bind(body.supply_id).bind(company_id).fetch_optional(&mut *tx).await.is_err() { return internal(); }
+    if sqlx::query("INSERT INTO supply_purchases (id, company_id, branch_id, created_by) VALUES ($1, $2, $3, $4)")
+        .bind(id).bind(company_id).bind(branch_id).bind(actor.user_id).execute(&mut *tx).await.is_err() { return internal(); }
     let inserted = sqlx::query_scalar::<_, String>(
-        "INSERT INTO supply_movements (id, company_id, branch_id, supply_id, kind, delta, occurred_on, unit_cost)
-         SELECT $1, s.company_id, $2, s.id, 'purchase', $4::numeric, $5, $6
+        "INSERT INTO supply_movements (id, company_id, branch_id, supply_id, kind, delta, occurred_on, unit_cost, purchase_id)
+         SELECT $1, s.company_id, $2, s.id, 'purchase', $4::numeric, $5, $6, $1
          FROM supplies s JOIN branches b ON b.id = $2 AND b.company_id = s.company_id AND b.status = 'active'
          WHERE s.id = $3 AND s.company_id = $7
          RETURNING delta::text",
@@ -2175,6 +2223,271 @@ async fn create_purchase(State(state): State<AppState>, headers: HeaderMap, Path
         Ok(None) => not_found(),
         Err(_) => internal(),
     }
+}
+
+/// The company of an active branch whose supplies this person manages.
+async fn managed_branch(state: &AppState, actor: &Actor, branch_id: Uuid) -> Result<Uuid, Response> {
+    let company = sqlx::query_scalar::<_, Uuid>("SELECT company_id FROM branches WHERE id = $1 AND status = 'active'")
+        .bind(branch_id).fetch_optional(&state.pool).await.map_err(|_| internal())?.ok_or_else(not_found)?;
+    if !actor.is_platform_admin && !company_admin(state, actor.user_id, company).await { return Err(not_found()); }
+    Ok(company)
+}
+
+#[derive(Deserialize)]
+struct PurchaseLine {
+    supply_id: Uuid,
+    quantity: String,
+}
+
+/// `id` is chosen by the screen, so sending the same list twice buys it once.
+#[derive(Deserialize)]
+struct PurchaseListBody {
+    id: Uuid,
+    items: Vec<PurchaseLine>,
+}
+
+/// Records a whole shopping list, or nothing at all.
+async fn create_purchase_list(State(state): State<AppState>, headers: HeaderMap, Path(branch_id): Path<Uuid>, Json(mut body): Json<PurchaseListBody>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    let company_id = match managed_branch(&state, &actor, branch_id).await { Ok(company) => company, Err(response) => return response };
+    if body.items.is_empty() || body.items.len() > 500 {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_LIST", "Purchase needs between 1 and 500 supplies");
+    }
+    for item in &body.items {
+        if let Err(response) = supply_quantity(&item.quantity, true) { return response; }
+    }
+    // Always locked in the same order, so two lists cannot wait for each other.
+    body.items.sort_by_key(|item| item.supply_id);
+    let mut tx = match state.pool.begin().await { Ok(tx) => tx, Err(_) => return internal() };
+    let header = sqlx::query(
+        "INSERT INTO supply_purchases (id, company_id, branch_id, created_by) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING",
+    ).bind(body.id).bind(company_id).bind(branch_id).bind(actor.user_id).execute(&mut *tx).await;
+    match header {
+        Ok(done) if done.rows_affected() == 1 => {}
+        Ok(_) => {
+            let deleted = sqlx::query_scalar::<_, bool>(
+                "SELECT deleted_at IS NOT NULL FROM supply_purchases WHERE id = $1 AND branch_id = $2 AND created_by = $3",
+            ).bind(body.id).bind(branch_id).bind(actor.user_id).fetch_optional(&mut *tx).await;
+            return match deleted {
+                Ok(Some(false)) => Json(json!({ "id": body.id })).into_response(),
+                Ok(Some(true)) => error_response(StatusCode::CONFLICT, "CONFLICT", "Purchase was deleted"),
+                Ok(None) => error_response(StatusCode::CONFLICT, "CONFLICT", "Purchase already exists"),
+                Err(_) => internal(),
+            };
+        }
+        Err(_) => return internal(),
+    }
+    for item in &body.items {
+        match sqlx::query("SELECT id FROM supplies WHERE id = $1 AND company_id = $2 FOR UPDATE")
+            .bind(item.supply_id).bind(company_id).fetch_optional(&mut *tx).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return not_found(),
+            Err(_) => return internal(),
+        }
+        let inserted = sqlx::query(
+            "INSERT INTO supply_movements (id, company_id, branch_id, supply_id, kind, delta, occurred_on, purchase_id)
+             SELECT $1, b.company_id, b.id, $2, 'purchase', $3::numeric, (now() AT TIME ZONE b.timezone)::date, $4
+             FROM branches b WHERE b.id = $5",
+        ).bind(Uuid::new_v4()).bind(item.supply_id).bind(&item.quantity).bind(body.id).bind(branch_id).execute(&mut *tx).await;
+        if inserted.is_err() { return internal(); }
+    }
+    if tx.commit().await.is_err() { return internal(); }
+    created(json!({ "id": body.id }))
+}
+
+#[derive(Deserialize)]
+struct PurchaseChange {
+    items: Vec<PurchaseLine>,
+}
+
+/// Corrects a recorded purchase: these lines replace the ones it had.
+async fn update_purchase_list(State(state): State<AppState>, headers: HeaderMap, Path((branch_id, purchase_id)): Path<(Uuid, Uuid)>, Json(body): Json<PurchaseChange>) -> Response {
+    let mut wanted = std::collections::BTreeMap::new();
+    for item in &body.items { wanted.insert(item.supply_id, item.quantity.clone()); }
+    if wanted.is_empty() || wanted.len() != body.items.len() || wanted.len() > 500 {
+        // Strangers learn nothing about the list: they are turned away first.
+        let Some(_) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_LIST", "Purchase needs between 1 and 500 supplies");
+    }
+    rewrite_purchase(&state, &headers, branch_id, purchase_id, "edit", wanted).await
+}
+
+/// Deletes a purchase: what it added is taken back, and a trace stays.
+async fn delete_purchase_list(State(state): State<AppState>, headers: HeaderMap, Path((branch_id, purchase_id)): Path<(Uuid, Uuid)>) -> Response {
+    rewrite_purchase(&state, &headers, branch_id, purchase_id, "delete", std::collections::BTreeMap::new()).await
+}
+
+/// Leaves a purchase with exactly `wanted`, all of it or nothing.
+///
+/// A count made after the purchase is what somebody saw on the shelf, so it
+/// keeps its quantity: only what was there before it, and its difference, move.
+async fn rewrite_purchase(state: &AppState, headers: &HeaderMap, branch_id: Uuid, purchase_id: Uuid, action: &str, wanted: std::collections::BTreeMap<Uuid, String>) -> Response {
+    let Some(actor) = require_ready(state, headers).await else { return gate(state, headers).await; };
+    let company_id = match managed_branch(state, &actor, branch_id).await { Ok(company) => company, Err(response) => return response };
+    for quantity in wanted.values() {
+        if let Err(response) = supply_quantity(quantity, true) { return response; }
+    }
+    let mut tx = match state.pool.begin().await { Ok(tx) => tx, Err(_) => return internal() };
+    match sqlx::query("SELECT id FROM supply_purchases WHERE id = $1 AND branch_id = $2 AND deleted_at IS NULL FOR UPDATE")
+        .bind(purchase_id).bind(branch_id).fetch_optional(&mut *tx).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return not_found(),
+        Err(_) => return internal(),
+    }
+    let traced = sqlx::query(
+        "INSERT INTO supply_purchase_changes (id, purchase_id, action, before, changed_by)
+         SELECT $1, $2, $3, COALESCE(jsonb_agg(jsonb_build_object('supply_id', s.id, 'name', s.name, 'unit', s.unit,
+             'quantity', m.delta::text, 'unit_cost', m.unit_cost) ORDER BY s.name), '[]'::jsonb), $4
+         FROM supply_movements m JOIN supplies s ON s.id = m.supply_id WHERE m.purchase_id = $2",
+    ).bind(Uuid::new_v4()).bind(purchase_id).bind(action).bind(actor.user_id).execute(&mut *tx).await;
+    if traced.is_err() { return internal(); }
+    let had = match sqlx::query_scalar::<_, Uuid>("SELECT supply_id FROM supply_movements WHERE purchase_id = $1")
+        .bind(purchase_id).fetch_all(&mut *tx).await { Ok(had) => had, Err(_) => return internal() };
+    // Always locked in the same order as a shopping list and a closing.
+    let touched: std::collections::BTreeSet<Uuid> = had.into_iter().chain(wanted.keys().copied()).collect();
+    for supply_id in touched {
+        match sqlx::query("SELECT id FROM supplies WHERE id = $1 AND company_id = $2 FOR UPDATE")
+            .bind(supply_id).bind(company_id).fetch_optional(&mut *tx).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return not_found(),
+            Err(_) => return internal(),
+        }
+        let quantity = wanted.get(&supply_id).map(String::as_str).unwrap_or("0");
+        let shifted = sqlx::query(
+            "WITH change AS (
+                 SELECT $3::numeric - COALESCE(sum(delta), 0) AS by FROM supply_movements WHERE purchase_id = $1 AND supply_id = $2)
+             UPDATE supply_movements m SET previous_quantity = m.previous_quantity + change.by, delta = m.delta - change.by
+             FROM change WHERE m.id = (
+                 SELECT c.id FROM supply_movements c JOIN supply_purchases p ON p.id = $1
+                 WHERE c.kind = 'count' AND c.company_id = p.company_id AND c.branch_id = p.branch_id
+                   AND c.supply_id = $2 AND c.created_at > COALESCE(
+                       (SELECT min(o.created_at) FROM supply_movements o WHERE o.purchase_id = $1 AND o.supply_id = $2), p.created_at)
+                 ORDER BY c.created_at, c.id LIMIT 1)",
+        ).bind(purchase_id).bind(supply_id).bind(quantity).execute(&mut *tx).await;
+        if shifted.is_err() { return internal(); }
+        // One line per supply; it keeps the time, the date and the cost it had.
+        let replaced = if wanted.contains_key(&supply_id) {
+            sqlx::query(
+                "WITH old AS (DELETE FROM supply_movements WHERE purchase_id = $1 AND supply_id = $2 RETURNING occurred_on, unit_cost, created_at)
+                 INSERT INTO supply_movements (id, company_id, branch_id, supply_id, kind, delta, occurred_on, unit_cost, purchase_id, created_at)
+                 SELECT $3, p.company_id, p.branch_id, $2, 'purchase', $4::numeric,
+                     COALESCE((SELECT min(occurred_on) FROM old), (p.created_at AT TIME ZONE b.timezone)::date),
+                     (SELECT max(unit_cost) FROM old), p.id, COALESCE((SELECT min(created_at) FROM old), p.created_at)
+                 FROM supply_purchases p JOIN branches b ON b.id = p.branch_id WHERE p.id = $1",
+            ).bind(purchase_id).bind(supply_id).bind(Uuid::new_v4()).bind(quantity).execute(&mut *tx).await
+        } else {
+            sqlx::query("DELETE FROM supply_movements WHERE purchase_id = $1 AND supply_id = $2")
+                .bind(purchase_id).bind(supply_id).execute(&mut *tx).await
+        };
+        if replaced.is_err() { return internal(); }
+    }
+    if action == "delete" {
+        let gone = sqlx::query("UPDATE supply_purchases SET deleted_at = now() WHERE id = $1").bind(purchase_id).execute(&mut *tx).await;
+        if gone.is_err() { return internal(); }
+    }
+    if tx.commit().await.is_err() { return internal(); }
+    Json(json!({ "id": purchase_id })).into_response()
+}
+
+/// The latest shopping lists of a branch: when, who, and what came in each.
+async fn list_purchases(State(state): State<AppState>, headers: HeaderMap, Path(branch_id): Path<Uuid>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    if let Err(response) = managed_branch(&state, &actor, branch_id).await { return response; }
+    let rows = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id', p.id, 'by', u.username,
+            'at', to_char(p.created_at AT TIME ZONE b.timezone, 'DD-MM-YYYY HH24:MI'),
+            'edited_by', e.username, 'edited_at', to_char(e.changed_at AT TIME ZONE b.timezone, 'DD-MM-YYYY HH24:MI'),
+            'items', (SELECT jsonb_agg(jsonb_build_object('supply_id', s.id, 'name', s.name, 'unit', s.unit, 'quantity', m.delta::text) ORDER BY s.name)
+                FROM supply_movements m JOIN supplies s ON s.id = m.supply_id WHERE m.purchase_id = p.id))
+         FROM supply_purchases p JOIN branches b ON b.id = p.branch_id LEFT JOIN users u ON u.id = p.created_by
+         LEFT JOIN LATERAL (SELECT w.username, c.changed_at FROM supply_purchase_changes c JOIN users w ON w.id = c.changed_by
+             WHERE c.purchase_id = p.id ORDER BY c.changed_at DESC LIMIT 1) e ON true
+         WHERE p.branch_id = $1 AND p.deleted_at IS NULL ORDER BY p.created_at DESC, p.id LIMIT 50",
+    ).bind(branch_id).fetch_all(&state.pool).await;
+    match rows { Ok(rows) => Json(rows).into_response(), Err(_) => internal() }
+}
+
+/// Closes the inventory: every counted supply, or none. What was not counted
+/// is left as it was. Same body as a shopping list, but zero is an answer.
+async fn create_closing(State(state): State<AppState>, headers: HeaderMap, Path(branch_id): Path<Uuid>, Json(mut body): Json<PurchaseListBody>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    let company_id = match managed_branch(&state, &actor, branch_id).await { Ok(company) => company, Err(response) => return response };
+    for item in &body.items {
+        if let Err(response) = supply_quantity(&item.quantity, false) { return response; }
+    }
+    // Always locked in the same order as a shopping list.
+    body.items.sort_by_key(|item| item.supply_id);
+    let repeated = body.items.windows(2).any(|pair| pair[0].supply_id == pair[1].supply_id);
+    if repeated || body.items.is_empty() || body.items.len() > 500 {
+        return error_response(StatusCode::BAD_REQUEST, "INVALID_LIST", "Closing needs between 1 and 500 different supplies");
+    }
+    let mut tx = match state.pool.begin().await { Ok(tx) => tx, Err(_) => return internal() };
+    let header = sqlx::query(
+        "INSERT INTO supply_closings (id, company_id, branch_id, created_by) VALUES ($1, $2, $3, $4) ON CONFLICT (id) DO NOTHING",
+    ).bind(body.id).bind(company_id).bind(branch_id).bind(actor.user_id).execute(&mut *tx).await;
+    match header {
+        Ok(done) if done.rows_affected() == 1 => {}
+        Ok(_) => {
+            let own = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM supply_closings WHERE id = $1 AND branch_id = $2 AND created_by = $3)",
+            ).bind(body.id).bind(branch_id).bind(actor.user_id).fetch_one(&mut *tx).await;
+            return match own {
+                Ok(true) => Json(json!({ "id": body.id })).into_response(),
+                Ok(false) => error_response(StatusCode::CONFLICT, "CONFLICT", "Closing already exists"),
+                Err(_) => internal(),
+            };
+        }
+        Err(_) => return internal(),
+    }
+    for item in &body.items {
+        match sqlx::query("SELECT id FROM supplies WHERE id = $1 AND company_id = $2 FOR UPDATE")
+            .bind(item.supply_id).bind(company_id).fetch_optional(&mut *tx).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return not_found(),
+            Err(_) => return internal(),
+        }
+        // Read after the lock, so the previous quantity is the real one.
+        let inserted = sqlx::query(
+            "INSERT INTO supply_movements (id, company_id, branch_id, supply_id, kind, delta, occurred_on, previous_quantity, counted_quantity, closing_id)
+             SELECT $1, b.company_id, b.id, $2, 'count', $3::numeric - had.quantity, (now() AT TIME ZONE b.timezone)::date, had.quantity, $3::numeric, $4
+             FROM branches b CROSS JOIN LATERAL (
+                 SELECT COALESCE(sum(m.delta), 0)::numeric(16,3) AS quantity FROM supply_movements m
+                 WHERE m.company_id = b.company_id AND m.branch_id = b.id AND m.supply_id = $2) had
+             WHERE b.id = $5",
+        ).bind(Uuid::new_v4()).bind(item.supply_id).bind(&item.quantity).bind(body.id).bind(branch_id).execute(&mut *tx).await;
+        if inserted.is_err() { return internal(); }
+    }
+    if tx.commit().await.is_err() { return internal(); }
+    created(json!({ "id": body.id }))
+}
+
+/// The latest closings of a branch: when, who, what there was and what was left.
+async fn list_closings(State(state): State<AppState>, headers: HeaderMap, Path(branch_id): Path<Uuid>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    if let Err(response) = managed_branch(&state, &actor, branch_id).await { return response; }
+    let rows = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id', c.id, 'by', u.username,
+            'at', to_char(c.created_at AT TIME ZONE b.timezone, 'DD-MM-YYYY HH24:MI'),
+            'items', (SELECT jsonb_agg(jsonb_build_object('name', s.name, 'unit', s.unit,
+                    'previous', m.previous_quantity::text, 'counted', m.counted_quantity::text) ORDER BY s.name)
+                FROM supply_movements m JOIN supplies s ON s.id = m.supply_id WHERE m.closing_id = c.id))
+         FROM supply_closings c JOIN branches b ON b.id = c.branch_id JOIN users u ON u.id = c.created_by
+         WHERE c.branch_id = $1 ORDER BY c.created_at DESC, c.id LIMIT 50",
+    ).bind(branch_id).fetch_all(&state.pool).await;
+    match rows { Ok(rows) => Json(rows).into_response(), Err(_) => internal() }
+}
+
+/// The catalogue with what this branch has of each, in one trip.
+async fn list_branch_supplies(State(state): State<AppState>, headers: HeaderMap, Path(branch_id): Path<Uuid>) -> Response {
+    let Some(actor) = require_ready(&state, &headers).await else { return gate(&state, &headers).await; };
+    let company_id = match managed_branch(&state, &actor, branch_id).await { Ok(company) => company, Err(response) => return response };
+    let rows = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object('id', s.id, 'name', s.name, 'unit', s.unit, 'kind', s.kind, 'critical', s.critical,
+            'minimum', s.minimum::text, 'quantity', COALESCE(sum(m.delta), 0)::numeric(16,3)::text)
+         FROM supplies s LEFT JOIN supply_movements m ON m.supply_id = s.id AND m.company_id = s.company_id AND m.branch_id = $2
+         WHERE s.company_id = $1 GROUP BY s.id ORDER BY lower(s.name)",
+    ).bind(company_id).bind(branch_id).fetch_all(&state.pool).await;
+    match rows { Ok(rows) => Json(rows).into_response(), Err(_) => internal() }
 }
 
 async fn supply_stock(State(state): State<AppState>, headers: HeaderMap, Path((branch_id, supply_id)): Path<(Uuid, Uuid)>) -> Response {

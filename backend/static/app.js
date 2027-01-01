@@ -50,6 +50,13 @@ async function api(method, path, body) {
   if (!response.ok) {
     const raw = data.error?.message || "No se pudo completar";
     const known = {
+      "Closing already exists": "Ese cierre ya está guardado. Recargá la página.",
+      "Purchase was deleted": "Esta lista ya se había guardado y después se borró. Si querés guardarla otra vez, tocá «Compra lista» de nuevo.",
+      "Purchase already exists": "Esa compra ya está guardada. Recargá la página.",
+      "Supply already has movements": "Este insumo ya tiene compras o cantidades guardadas, así que no se puede eliminar.",
+      "Supply already exists": "Ya hay un insumo con ese nombre.",
+      "Quantity must be a positive decimal with up to three places": "Escribí una cantidad en números, por ejemplo 12 o 1,5.",
+      "Invalid supply name, unit, kind or minimum": "Revisá el nombre y en qué se cuenta el insumo.",
       "Company was not created": "Esa empresa ya existe.",
       "Branch was not created": "Esa sucursal ya existe.",
       "Product was not created": "Ese producto ya existe.",
@@ -80,6 +87,7 @@ async function api(method, path, body) {
     };
     const error = new Error(known[raw] || raw);
     error.code = data.error?.code;
+    error.raw = raw;
     if (error.code === "SESSION_REVOKED" && !path.startsWith("/api/v1/auth/")) {
       loginScreen("Tu sesión se cerró en este equipo, probablemente porque este usuario entró en otro. Entrá de nuevo.");
     }
@@ -675,6 +683,8 @@ function setupScreen() {
       ["Cocina", () => location.assign("/kitchen.html?branch=" + encodeURIComponent(state.branchId))],
       ["Ventas por período", () => periodScreen()],
       ["Insumos", () => suppliesScreen()],
+      ["Compras", () => purchasesScreen()],
+      ["Inventario", () => inventoryScreen()],
     ]) {
       const button = document.createElement("button");
       button.textContent = item[0];
@@ -1493,222 +1503,556 @@ function setupScreen() {
     }
   }
 
-  function suppliesScreen() {
-    screen("Insumos", `
-      <div class="supplies-layout">
-        <section class="supply-section" aria-labelledby="stock-title">
-          <div class="now-head"><h2 id="stock-title">Lo que queda en esta sucursal</h2><button type="button" class="back" id="stock-refresh">Actualizar</button></div>
-          <div id="supply-stock" class="supply-list" aria-live="polite"></div>
-        </section>
-        <section class="supply-section" aria-labelledby="closing-title">
-          <h2 id="closing-title">Conteo diario al cierre</h2>
-          <p class="hint">Solo los insumos críticos. Escribí lo que viste y guardá cada uno.</p>
-          <div id="supply-daily" class="supply-list"></div>
-        </section>
-        <section class="supply-section" aria-labelledby="weekly-title">
-          <h2 id="weekly-title">Contar otro insumo</h2>
-          <form id="supply-other" class="supply-form">
-            <label>Insumo<select name="supply_id" required></select></label>
-            <label>Lo que viste<input name="quantity" inputmode="decimal" required placeholder="Ej. 12"></label>
-            <button type="submit" class="primary">Guardar conteo</button>
-          </form>
-        </section>
-        <section class="supply-section" aria-labelledby="purchase-title">
-          <h2 id="purchase-title">Registrar compra</h2>
-          <form id="supply-purchase" class="supply-form">
-            <label>Insumo<select name="supply_id" required></select></label>
-            <label>Cantidad<input name="quantity" inputmode="decimal" required placeholder="Ej. 12"></label>
-            <label>Fecha<input name="date" type="date" required></label>
-            <label>Costo por unidad (opcional)<input name="unit_cost" type="number" min="0" step="1" placeholder="Pesos"></label>
-            <button type="submit" class="primary">Guardar compra</button>
-          </form>
-        </section>
-        <section class="supply-section" aria-labelledby="history-title">
-          <h2 id="history-title">Historial de conteos</h2>
-          <label>Elegí un insumo<select id="supply-history-pick"></select></label>
-          <div id="supply-history" class="supply-list" aria-live="polite"></div>
-        </section>
-        <section class="supply-section" aria-labelledby="new-supply-title">
-          <h2 id="new-supply-title">Nuevo insumo</h2>
-          <form id="supply-new" class="supply-form">
-            <label>Nombre<input name="name" maxlength="80" required placeholder="Ej. Pan de completo"></label>
-            <label>Unidad de compra<input name="unit" maxlength="40" required placeholder="Ej. unidad"></label>
-            <label>Tipo<select name="kind"><option value="countable">Contable</option><option value="by_hand">A mano</option></select></label>
-            <label class="check"><input name="critical" type="checkbox">Crítico: contar a diario</label>
-            <label id="supply-minimum-field" hidden>Mínimo<input name="minimum" inputmode="decimal" placeholder="Ej. 10"></label>
-            <button type="submit" class="primary">Crear insumo</button>
-          </form>
-        </section>
-      </div><p class="error" role="status"></p>`, {
-      back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }),
-      backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName,
-      branch: state.branchName, panelClass: "selling",
-    });
-    const branchPath = "/api/v1/branches/" + state.branchId;
-    const today = () => new Date().toISOString().slice(0, 10);
-    const el = (tag, className, text) => {
-      const node = document.createElement(tag);
-      if (className) node.className = className;
-      if (text !== undefined) node.textContent = text;
-      return node;
-    };
-    const stockBox = document.querySelector("#supply-stock");
-    const dailyBox = document.querySelector("#supply-daily");
-    const historyBox = document.querySelector("#supply-history");
-    const historyPick = document.querySelector("#supply-history-pick");
-    const other = document.querySelector("#supply-other");
-    const purchase = document.querySelector("#supply-purchase");
-    const create = document.querySelector("#supply-new");
-    const minimumField = document.querySelector("#supply-minimum-field");
-    let supplies = [];
+  // Branch supplies: "Insumos" says which ones there are, "Compras" adds to them.
+  function make(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  // The server keeps three decimals and a point. In Chile "80.000" reads as
+  // eighty thousand, so nobody sees or types the server's version.
+  function amount(value) {
+    return Number(value).toLocaleString("es-CL", { maximumFractionDigits: 3 });
+  }
+  function typed(value) {
+    const text = value.trim();
+    return /^\d{1,3}(\.\d{3})+(,\d+)?$/.test(text) ? text.replaceAll(".", "").replace(",", ".") : text.replace(",", ".");
+  }
+  function checkAmount(value) {
+    if (!/^\d{1,13}(\.\d{1,3})?$/.test(typed(value))) throw new Error("Escribí la cantidad en números, por ejemplo 12 o 1,5.");
+    return typed(value);
+  }
+  const branchApi = (method, path, body) => api(method, "/api/v1/branches/" + state.branchId + path, body);
+  const supplyApi = (method, path, body) => api(method, "/api/v1/companies/" + state.companyId + "/supplies" + path, body);
+  // Searching "champinones" finds "Champiñones".
+  const plain = (text) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  // The list being gathered outlives leaving the screen or closing the browser.
+  const cartKey = () => "nonah-cart-" + state.branchId;
+  function readCart() {
+    try {
+      const cart = JSON.parse(localStorage.getItem(cartKey()));
+      if (cart && cart.id && Array.isArray(cart.items)) return cart;
+    } catch { /* A damaged list starts over. */ }
+    return { id: crypto.randomUUID(), items: [] };
+  }
+  // An older purchase may name a supply twice; corrected, it says it once.
+  function linesOf(purchase) {
+    const lines = new Map();
+    for (const { supply_id, quantity } of purchase.items) lines.set(supply_id, (lines.get(supply_id) || 0) + Math.round(Number(quantity) * 1000));
+    return [...lines].map(([supply_id, thousandths]) => ({ supply_id, quantity: String(thousandths / 1000) }));
+  }
+  function searchSupplies(supplies, text) {
+    const words = plain(text).split(/\s+/).filter(Boolean);
+    const starts = (supply) => plain(supply.name).startsWith(words[0]) ? 0 : 1;
+    return supplies.filter((supply) => words.every((word) => plain(supply.name).includes(word)))
+      .sort((a, b) => words.length ? starts(a) - starts(b) : 0);
+  }
+  // One purchase or closing in its history: when, who, and its lines inside.
+  function pastEntry(past, lineOf) {
+    const entry = make("details", "supply-trip");
+    const total = past.items.length;
+    const title = make("summary");
+    title.append(make("strong", "", past.at), make("span", "", past.by || "Sin nombre"),
+      make("span", "", total + (total === 1 ? " insumo" : " insumos")));
+    entry.append(title);
+    for (const item of past.items) {
+      const line = make("div", "supply-bought");
+      line.append(make("span", "", item.name), make("strong", "", lineOf(item)));
+      entry.append(line);
+    }
+    return entry;
+  }
+  // Sales do not deduct supplies yet, so what is missing is what was used.
+  function usedText(had, left) {
+    const used = Number(had) - Number(left);
+    if (!used) return "Igual que antes";
+    return used > 0 ? "Se usaron " + amount(used) : "Hay " + amount(-used) + " más";
+  }
+  const supplyFrame = () => ({
+    back: () => localHome({ id: state.companyId, name: state.companyName }, { id: state.branchId, name: state.branchName }),
+    backLabel: "Volver", home: goHome, homeLabel: "Inicio", eyebrow: state.companyName, branch: state.branchName, panelClass: "selling",
+  });
+  async function saving(button, act) {
+    button.disabled = true;
+    try {
+      await act();
+    } catch (error) {
+      showError(error);
+    } finally {
+      button.disabled = false;
+    }
+  }
 
-    const choices = (select, items) => {
-      const selected = select.value;
-      select.replaceChildren();
-      for (const supply of items) {
-        const option = el("option", "", supply.name);
-        option.value = supply.id;
-        select.append(option);
-      }
-      if (items.some((supply) => supply.id === selected)) select.value = selected;
+  async function suppliesScreen(notice) {
+    screen("Insumos", `
+      <div class="supplies">
+        <form id="supply-new" class="supply-add" autocomplete="off">
+          <label>Nombre del insumo<input name="name" maxlength="80" required></label>
+          <button class="primary">Agregar</button>
+        </form>
+        <section class="supply-table"><h2>Tus insumos</h2><div id="supply-list"></div></section>
+      </div><p class="error" role="status"></p>`, supplyFrame());
+    const form = document.querySelector("#supply-new");
+    const list = document.querySelector("#supply-list");
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      saving(form.querySelector("button"), async () => {
+        const name = form.elements.name.value.trim();
+        await supplyApi("POST", "", { name, unit: "unidades", kind: "countable", critical: false });
+        await suppliesScreen(name + " agregado.");
+      });
     };
-    const recordCount = async (supplyId, seen, button) => {
-      button.disabled = true;
-      try {
+    form.elements.name.focus();
+    let supplies;
+    try {
+      supplies = await branchApi("GET", "/supplies");
+    } catch (error) {
+      return showError(error);
+    }
+    if (!list.isConnected) return;
+    if (!supplies.length) list.append(make("p", "empty", "Todavía no hay insumos."));
+    for (const supply of supplies) {
+      const low = supply.minimum !== null && Number(supply.quantity) < Number(supply.minimum);
+      const row = make("div", low ? "supply-row supply-low" : "supply-row");
+      const about = make("div", "supply-about");
+      about.append(make("strong", "", supply.name));
+      if (low) about.append(make("span", "", "Bajo el mínimo de " + amount(supply.minimum)));
+      const edit = make("button", "back", "Editar");
+      edit.setAttribute("aria-label", "Editar " + supply.name);
+      edit.onclick = () => supplySheet(supply);
+      row.append(about, make("span", "", amount(supply.quantity) + " " + supply.unit), edit);
+      list.append(row);
+    }
+    if (notice) showOk(notice);
+  }
+
+  // Everything that is not needed to add one.
+  async function supplySheet(supply) {
+    screen("Editar insumo", `
+      <div class="supplies">
+        <form id="supply-edit" class="supply-line" autocomplete="off">
+          <label>Nombre<input name="name" maxlength="80" required></label>
+          <label>Se cuenta en<input name="unit" maxlength="40" required></label>
+          <label>Tengo ahora<input name="now" inputmode="decimal" required></label>
+          <label>Avisar si quedan menos de<input name="minimum" inputmode="decimal" placeholder="Opcional"></label>
+          <button class="primary">Guardar</button>
+          <button type="button" class="back" id="supply-delete">Eliminar</button>
+        </form>
+        <section class="supply-table"><h2>Correcciones de cantidad</h2><div id="supply-history"></div></section>
+      </div><p class="error" role="status"></p>`, { ...supplyFrame(), back: () => suppliesScreen(), backLabel: "Insumos" });
+    const form = document.querySelector("#supply-edit");
+    const fields = form.elements;
+    const had = amount(supply.quantity);
+    fields.name.value = supply.name;
+    fields.unit.value = supply.unit;
+    fields.now.value = had;
+    fields.minimum.value = supply.minimum === null ? "" : amount(supply.minimum);
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      saving(form.querySelector(".primary"), async () => {
+        const now = checkAmount(fields.now.value);
+        // A supply with a warning is one that cannot run out.
+        const critical = Boolean(fields.minimum.value.trim());
+        await supplyApi("PUT", "/" + supply.id, {
+          name: fields.name.value.trim(), unit: fields.unit.value.trim(), kind: supply.kind, critical,
+          ...(critical ? { minimum: checkAmount(fields.minimum.value) } : {}),
+        });
         // No date: the branch decides what today is. Near midnight the device
         // can already be on the next day while the branch is still on this one.
-        await api("POST", "/api/v1/branches/" + state.branchId + "/counts", { supply_id: supplyId, quantity: seen.value.trim() });
-        seen.value = "";
-        await Promise.all([loadStock(), loadDaily(), loadHistory()]);
-        showOk("Conteo guardado.");
-      } catch (error) {
-        showError(error);
-      } finally {
-        button.disabled = false;
-      }
+        if (fields.now.value.trim() !== had) await branchApi("POST", "/counts", { supply_id: supply.id, quantity: now });
+        await suppliesScreen("Insumo guardado.");
+      });
     };
-    async function loadStock() {
-      const rows = await Promise.all(supplies.map(async (supply) => {
-        const stock = await api("GET", "/api/v1/branches/" + state.branchId + "/supplies/" + supply.id + "/stock");
-        return { supply, stock };
-      }));
-      if (!stockBox.isConnected) return;
-      stockBox.replaceChildren();
-      if (!rows.length) stockBox.append(el("p", "empty", "Todavía no hay insumos. Creá el primero más abajo."));
-      for (const { supply, stock } of rows) {
-        const low = supply.minimum !== null && Number(stock.quantity) < Number(supply.minimum);
-        const row = el("div", low ? "supply-row supply-low" : "supply-row");
-        const detail = el("div", "supply-detail");
-        detail.append(el("strong", "", supply.name), el("span", "", stock.quantity + " " + supply.unit));
-        if (low) detail.append(el("span", "supply-warning", "Bajo el mínimo · mínimo " + supply.minimum + " " + supply.unit));
-        row.append(detail);
-        stockBox.append(row);
+    const remove = document.querySelector("#supply-delete");
+    remove.onclick = () => {
+      if (!confirm("¿Eliminar " + supply.name + "?")) return;
+      saving(remove, async () => {
+        await supplyApi("DELETE", "/" + supply.id);
+        await suppliesScreen(supply.name + " eliminado.");
+      });
+    };
+    const history = document.querySelector("#supply-history");
+    try {
+      const counts = await branchApi("GET", "/supplies/" + supply.id + "/counts");
+      if (!counts.length) history.append(make("p", "empty", "Todavía no se corrigió la cantidad."));
+      for (const count of counts.slice(-30).reverse()) {
+        const line = make("div", "supply-past");
+        line.append(make("span", "", count.date.split("-").reverse().join("-")),
+          make("span", "", "Decía " + amount(count.previous_quantity)),
+          make("strong", "", "Había " + amount(count.counted_quantity)));
+        history.append(line);
+      }
+    } catch (error) {
+      showError(error);
+    }
+  }
+
+  // A market list: type, take, say how much, and the next one.
+  // The same screen gathers a new purchase and corrects a recorded one.
+  async function purchasesScreen(notice, editing) {
+    screen(editing ? "Editar compra" : "Compras", `
+      <div class="supplies buy-screen">
+      <div class="buy-now">
+        <p id="buy-editing"></p>
+        <div id="buy-now"></div>
+        <section class="supply-table"><h2 id="buy-pick-title"></h2>
+          <input id="buy-search" class="supply-search" type="search" maxlength="80" autocomplete="off" placeholder="Buscar insumo" aria-label="Buscar insumo">
+          <div id="buy-picks" class="supply-picks"></div></section>
+        <section class="supply-table"><h2 id="buy-title"></h2><div id="buy-list"></div></section>
+        <button type="button" class="primary" id="buy-done">Compra lista</button>
+        <button type="button" class="back" id="buy-cancel">Cancelar</button>
+        <button type="button" class="back" id="buy-delete">Borrar compra</button>
+      </div>
+        <section class="supply-table" id="buy-past"><h2>Historial de compras</h2><div id="buy-history"></div></section>
+      </div><p class="error" role="status"></p>`, editing ? { ...supplyFrame(), back: () => purchasesScreen() } : supplyFrame());
+    const now = document.querySelector("#buy-now");
+    const search = document.querySelector("#buy-search");
+    const picks = document.querySelector("#buy-picks");
+    const list = document.querySelector("#buy-list");
+    const done = document.querySelector("#buy-done");
+    const history = document.querySelector("#buy-history");
+    const cart = editing ? { id: editing.id, items: linesOf(editing) } : readCart();
+    const about = document.querySelector("#buy-editing");
+    const cancel = document.querySelector("#buy-cancel");
+    const erase = document.querySelector("#buy-delete");
+    about.hidden = cancel.hidden = erase.hidden = !editing;
+    document.querySelector("#buy-past").hidden = Boolean(editing);
+    document.querySelector(".buy-screen").classList.toggle("buy-alone", Boolean(editing));
+    if (editing) {
+      about.textContent = "Compra del " + editing.at + " · " + (editing.by || "Sin nombre");
+      done.textContent = "Guardar cambios";
+    }
+    let supplies, purchases;
+    try {
+      [supplies, purchases] = await Promise.all([branchApi("GET", "/supplies"), branchApi("GET", "/purchase-lists")]);
+    } catch (error) {
+      return showError(error);
+    }
+    if (!now.isConnected) return;
+    const supplyOf = (id) => supplies.find((supply) => supply.id === id);
+    // A supply deleted meanwhile cannot be bought.
+    cart.items = cart.items.filter((item) => supplyOf(item.supply_id));
+
+    const keep = () => {
+      // A correction never touches the new list being gathered.
+      if (editing) return;
+      try { localStorage.setItem(cartKey(), JSON.stringify(cart)); } catch { /* It still works, only until leaving. */ }
+    };
+    const clearStatus = () => {
+      const status = document.querySelector(".error");
+      if (status) status.textContent = "";
+    };
+    const typing = () => {
+      const field = now.querySelector("input");
+      return Boolean(field) && field.value.trim() !== field.defaultValue;
+    };
+
+    // Every supply not in the list yet; each letter leaves fewer.
+    function showPicks() {
+      const name = search.value.trim();
+      const left = supplies.filter((supply) => !cart.items.some((item) => item.supply_id === supply.id));
+      document.querySelector("#buy-pick-title").textContent = "Elegí lo que compraste";
+      search.hidden = !supplies.length;
+      picks.replaceChildren();
+      for (const supply of searchSupplies(left, name)) {
+        const option = make("button", "back", supply.name);
+        option.type = "button";
+        option.onclick = () => pick(supply);
+        picks.append(option);
+      }
+      if (picks.children.length) return;
+      if (!supplies.length) return picks.append(make("p", "empty", "Primero agregá tus insumos en «Insumos»."));
+      if (!name) return picks.append(make("p", "empty", "Ya están todos en tu lista."));
+      if (searchSupplies(supplies, name).length) return picks.append(make("p", "empty", "Ya está en tu lista."));
+      const add = make("button", "back", "Agregar «" + name + "» a mis insumos");
+      add.type = "button";
+      add.onclick = () => saving(add, async () => {
+        const made = await supplyApi("POST", "", { name, unit: "unidades", kind: "countable", critical: false });
+        const supply = { ...made, quantity: "0" };
+        supplies.push(supply);
+        pick(supply);
+      });
+      picks.append(make("p", "empty", "No tenés ese insumo."), add);
+    }
+
+    // Going on to another supply first takes what was written for this one.
+    function pick(supply) {
+      const open = now.querySelector("form");
+      if (open && typing()) open.requestSubmit();
+      if (!typing()) ask(supply);
+    }
+
+    function ask(supply) {
+      now.replaceChildren();
+      if (!supply) return;
+      const saved = cart.items.find((item) => item.supply_id === supply.id);
+      const box = make("form", "count-box");
+      box.noValidate = true;
+      const about = make("div", "supply-about");
+      about.append(make("strong", "", supply.name), make("span", "", "Tenés " + amount(supply.quantity) + " " + supply.unit));
+      const label = make("label", "", "¿Cuánto compraste?");
+      const quantity = make("input");
+      quantity.inputMode = "decimal";
+      quantity.autocomplete = "off";
+      if (saved) quantity.defaultValue = amount(saved.quantity);
+      label.append(quantity);
+      const leave = make("button", "back", "Cancelar");
+      leave.type = "button";
+      leave.onclick = () => {
+        clearStatus();
+        ask();
+      };
+      box.append(about, label, make("button", "primary", saved ? "Cambiar" : "Agregar"), leave);
+      box.onsubmit = (event) => {
+        event.preventDefault();
+        try {
+          const bought = checkAmount(quantity.value);
+          if (!(Number(bought) > 0)) throw new Error("Escribí cuánto compraste.");
+          if (saved) saved.quantity = bought;
+          else cart.items.push({ supply_id: supply.id, quantity: bought });
+        } catch (error) {
+          return showError(error);
+        }
+        clearStatus();
+        search.value = "";
+        keep();
+        ask();
+        showList();
+      };
+      now.append(box);
+      quantity.focus();
+      quantity.select();
+    }
+
+    const wasText = (item) => {
+      const before = linesOf(editing).find((line) => line.supply_id === item.supply_id);
+      if (!before) return "Se agrega ahora";
+      return Number(before.quantity) === Number(item.quantity) ? "Sin cambios" : "Antes decía " + amount(before.quantity);
+    };
+    async function remove(purchase) {
+      if (!confirm("¿Borrar la compra del " + purchase.at + "? Las cantidades de tus insumos se corrigen solas.")) return;
+      await branchApi("DELETE", "/purchase-lists/" + purchase.id);
+      await purchasesScreen("Compra borrada.");
+    }
+
+    function showList() {
+      showPicks();
+      document.querySelector("#buy-title").textContent = (editing ? "Lo que compraste" : "Tu lista") + (cart.items.length ? " (" + cart.items.length + ")" : "");
+      done.hidden = !cart.items.length;
+      list.replaceChildren();
+      if (!cart.items.length) list.append(make("p", "empty", editing ? "Sin insumos. Para quitarla entera, tocá «Borrar compra»." : "Vacía. Tocá un insumo para agregarlo."));
+      for (const item of cart.items) {
+        const supply = supplyOf(item.supply_id);
+        const row = make("div", "supply-row");
+        const about = make("div", "supply-about");
+        about.append(make("strong", "", supply.name),
+          make("span", "", editing ? wasText(item) : "Tenías " + amount(supply.quantity) + ", quedan " + amount(Number(supply.quantity) + Number(item.quantity))));
+        const change = make("button", "back", amount(item.quantity) + " " + supply.unit);
+        change.setAttribute("aria-label", "Cambiar cantidad de " + supply.name);
+        change.onclick = () => pick(supply);
+        const drop = make("button", "back", "Quitar");
+        drop.setAttribute("aria-label", "Quitar " + supply.name);
+        drop.onclick = () => {
+          cart.items.splice(cart.items.indexOf(item), 1);
+          ask();
+          keep();
+          showList();
+        };
+        row.append(about, change, drop);
+        list.append(row);
       }
     }
-    async function loadDaily() {
-      const critical = await api("GET", "/api/v1/branches/" + state.branchId + "/daily-count");
-      if (!dailyBox.isConnected) return;
-      dailyBox.replaceChildren();
-      if (!critical.length) dailyBox.append(el("p", "empty", "No hay insumos críticos. Marcalos al crearlos."));
-      for (const supply of critical) {
-        const form = el("form", "supply-count-row");
-        const detail = el("div", "supply-detail");
-        detail.append(el("strong", "", supply.name), el("span", "", "Sistema: " + supply.expected_quantity + " " + supply.unit));
-        const label = el("label", "", "Lo que viste");
-        const seen = el("input");
-        seen.inputMode = "decimal";
-        seen.required = true;
-        seen.setAttribute("aria-label", "Lo que viste de " + supply.name);
-        label.append(seen);
-        const save = el("button", "primary", "Guardar");
-        save.type = "submit";
-        form.append(detail, label, save);
-        form.onsubmit = (event) => { event.preventDefault(); recordCount(supply.supply_id, seen, save); };
-        dailyBox.append(form);
+
+    search.oninput = showPicks;
+    // Enter takes the first one, so the hands stay on the keyboard.
+    search.onkeydown = (event) => {
+      if (event.key === "Enter") picks.querySelector("button")?.click();
+    };
+    done.onclick = () => saving(done, async () => {
+      if (typing()) throw new Error("Tocá «Agregar» para guardar lo que escribiste arriba.");
+      if (editing) {
+        await branchApi("PUT", "/purchase-lists/" + cart.id, { items: cart.items });
+        return purchasesScreen("Compra corregida.");
+      }
+      await branchApi("POST", "/purchase-lists", { id: cart.id, items: cart.items }).catch((error) => {
+        // Buying it again on purpose is a new purchase, never the deleted one.
+        if (error.raw === "Purchase was deleted") { cart.id = crypto.randomUUID(); keep(); }
+        throw error;
+      });
+      try { localStorage.removeItem(cartKey()); } catch { /* Nothing was kept. */ }
+      await purchasesScreen("Compra guardada.");
+    });
+
+    cancel.onclick = () => purchasesScreen();
+    erase.onclick = () => saving(erase, () => remove(editing));
+
+    showList();
+    if (!purchases.length) history.append(make("p", "empty", "Todavía no hay compras."));
+    purchases.forEach((purchase, position) => {
+      const entry = pastEntry(purchase, (item) => amount(item.quantity) + " " + item.unit);
+      // The latest one is open, so its buttons are found without searching.
+      entry.open = position === 0;
+      if (purchase.edited_at) entry.append(make("p", "supply-edited", "Corregida el " + purchase.edited_at + " por " + purchase.edited_by));
+      const actions = make("div", "supply-actions");
+      const edit = make("button", "back", "Editar");
+      edit.onclick = () => purchasesScreen(undefined, purchase);
+      const drop = make("button", "back", "Borrar compra");
+      drop.onclick = () => saving(drop, () => remove(purchase));
+      actions.append(edit, drop);
+      entry.append(actions);
+      history.append(entry);
+    });
+    if (notice) showOk(notice);
+  }
+
+  // Closing the inventory: one supply at a time, how much is left, and the next.
+  async function inventoryScreen(notice) {
+    screen("Inventario", `
+      <div class="supplies">
+        <div id="count-now"></div>
+        <section class="supply-table"><h2 id="count-title"></h2>
+          <input id="count-search" class="supply-search" type="search" maxlength="80" autocomplete="off" placeholder="Buscar insumo" aria-label="Buscar insumo">
+          <div id="count-pending" class="supply-picks"></div></section>
+        <section class="supply-table"><h2 id="count-done-title"></h2><div id="count-done"></div></section>
+        <button type="button" class="primary" id="count-close">Cerrar inventario</button>
+        <section class="supply-table"><h2>Historial de cierres</h2><div id="count-history"></div></section>
+      </div><p class="error" role="status"></p>`, supplyFrame());
+    const now = document.querySelector("#count-now");
+    const search = document.querySelector("#count-search");
+    const pending = document.querySelector("#count-pending");
+    const counted = document.querySelector("#count-done");
+    const close = document.querySelector("#count-close");
+    const history = document.querySelector("#count-history");
+    close.hidden = true;
+    let supplies, closings;
+    try {
+      [supplies, closings] = await Promise.all([branchApi("GET", "/supplies"), branchApi("GET", "/closings")]);
+    } catch (error) {
+      return showError(error);
+    }
+    if (!now.isConnected) return;
+    // What there is to count comes before what already ran out.
+    supplies.sort((a, b) => (Number(b.quantity) > 0) - (Number(a.quantity) > 0));
+
+    // A half-done count survives leaving the screen, but not until tomorrow,
+    // and not for a supply whose quantity changed since it was counted.
+    const key = "nonah-count-" + state.branchId;
+    let draft = { id: crypto.randomUUID(), at: Date.now(), items: [] };
+    try {
+      const kept = JSON.parse(localStorage.getItem(key));
+      if (kept && kept.id && Array.isArray(kept.items) && Date.now() - kept.at < 12 * 3600 * 1000) draft = kept;
+    } catch { /* A damaged count starts over. */ }
+    draft.items = draft.items.filter((item) => supplies.some((supply) => supply.id === item.supply_id && supply.quantity === item.had));
+    const keep = () => {
+      try { localStorage.setItem(key, JSON.stringify(draft)); } catch { /* It still works, only until leaving. */ }
+    };
+    const itemOf = (supply) => draft.items.find((item) => item.supply_id === supply.id);
+    const missing = () => supplies.filter((supply) => !itemOf(supply));
+    // The one after this, or the first one still missing.
+    const after = (supply) => {
+      const from = supplies.indexOf(supply);
+      return missing().find((other) => supplies.indexOf(other) > from) || missing().find((other) => other !== supply);
+    };
+
+    function ask(supply) {
+      now.replaceChildren();
+      showLists();
+      if (!supply) return;
+      const saved = itemOf(supply);
+      const box = make("form", "count-box");
+      box.noValidate = true;
+      const about = make("div", "supply-about");
+      about.append(make("strong", "", supply.name), make("span", "", "Había " + amount(supply.quantity) + " " + supply.unit));
+      const label = make("label", "", "¿Cuánto queda?");
+      const quantity = make("input");
+      quantity.inputMode = "decimal";
+      quantity.autocomplete = "off";
+      if (saved) quantity.defaultValue = amount(saved.quantity);
+      label.append(quantity);
+      const take = (left) => {
+        if (saved) saved.quantity = left;
+        else draft.items.push({ supply_id: supply.id, quantity: left, had: supply.quantity });
+        const status = document.querySelector(".error");
+        if (status) status.textContent = "";
+        search.value = "";
+        keep();
+        ask(after(supply));
+      };
+      const same = make("button", "back", "Quedó igual");
+      same.type = "button";
+      same.onclick = () => take(supply.quantity);
+      const skip = make("button", "back", "Saltar");
+      skip.type = "button";
+      skip.onclick = () => ask(after(supply));
+      box.append(about, label, make("button", "primary", "Siguiente"), same, skip);
+      box.onsubmit = (event) => {
+        event.preventDefault();
+        try {
+          take(checkAmount(quantity.value));
+        } catch (error) {
+          showError(error);
+        }
+      };
+      now.append(box);
+      quantity.focus();
+      quantity.select();
+    }
+
+    function showLists() {
+      const left = missing();
+      document.querySelector("#count-title").textContent = left.length ? "Por contar (" + left.length + ")" : "Ya contaste todo";
+      search.hidden = !left.length;
+      pending.replaceChildren();
+      for (const supply of searchSupplies(left, search.value)) {
+        const option = make("button", "back", supply.name);
+        option.type = "button";
+        option.onclick = () => ask(supply);
+        pending.append(option);
+      }
+      document.querySelector("#count-done-title").textContent = draft.items.length ? "Contados (" + draft.items.length + ")" : "";
+      close.hidden = !draft.items.length;
+      counted.replaceChildren();
+      for (const item of [...draft.items].reverse()) {
+        const supply = supplies.find((other) => other.id === item.supply_id);
+        const row = make("div", "supply-row");
+        const about = make("div", "supply-about");
+        about.append(make("strong", "", supply.name), make("span", "", usedText(item.had, item.quantity)));
+        const change = make("button", "back", "Cambiar");
+        change.setAttribute("aria-label", "Cambiar " + supply.name);
+        change.onclick = () => ask(supply);
+        row.append(about, make("span", "", "Quedan " + amount(item.quantity) + " " + supply.unit), change);
+        counted.append(row);
       }
     }
-    async function loadHistory() {
-      const id = historyPick.value;
-      historyBox.replaceChildren();
-      if (!id) return;
-      const supply = supplies.find((entry) => entry.id === id);
-      const records = await api("GET", "/api/v1/branches/" + state.branchId + "/supplies/" + supply.id + "/counts");
-      if (!historyBox.isConnected || historyPick.value !== id) return;
-      if (!records.length) historyBox.append(el("p", "empty", "Todavía no hay conteos de este insumo."));
-      for (const record of records.slice().reverse()) {
-        const row = el("div", "supply-history-row");
-        row.append(el("strong", "", record.date), el("span", "", "Sistema: " + record.previous_quantity + " " + supply.unit),
-          el("span", "", "Visto: " + record.counted_quantity + " " + supply.unit),
-          el("span", "", "Diferencia: " + record.delta + " " + supply.unit));
-        historyBox.append(row);
-      }
+
+    search.oninput = showLists;
+    search.onkeydown = (event) => {
+      if (event.key !== "Enter") return;
+      const [first] = searchSupplies(missing(), search.value);
+      if (first) ask(first);
+    };
+    close.onclick = () => saving(close, async () => {
+      const typing = now.querySelector("input");
+      if (typing && typing.value.trim() !== typing.defaultValue) throw new Error("Tocá «Siguiente» para guardar lo que escribiste arriba.");
+      const left = missing().length;
+      if (left && !confirm("Faltan " + left + " sin contar. Esos quedan como están. ¿Cerrar igual?")) return;
+      await branchApi("POST", "/closings", { id: draft.id, items: draft.items.map(({ supply_id, quantity }) => ({ supply_id, quantity })) });
+      try { localStorage.removeItem(key); } catch { /* Nothing was kept. */ }
+      await inventoryScreen("Inventario cerrado.");
+    });
+
+    if (!supplies.length) {
+      now.append(make("p", "empty", "Primero agregá tus insumos en «Insumos»."));
+      search.hidden = true;
+    } else {
+      ask(notice ? undefined : missing()[0]);
     }
-    const refresh = async () => {
-      try {
-        supplies = await api("GET", "/api/v1/companies/" + state.companyId + "/supplies");
-        if (!stockBox.isConnected) return;
-        choices(other.elements.supply_id, supplies);
-        choices(purchase.elements.supply_id, supplies);
-        choices(historyPick, supplies);
-        purchase.elements.date.value ||= today();
-        await Promise.all([loadStock(), loadDaily(), loadHistory()]);
-      } catch (error) {
-        showError(error);
-      }
-    };
-    document.querySelector("#stock-refresh").onclick = refresh;
-    historyPick.onchange = () => loadHistory().catch(showError);
-    other.onsubmit = (event) => {
-      event.preventDefault();
-      recordCount(other.elements.supply_id.value, other.elements.quantity, other.querySelector("button[type=submit]"));
-    };
-    purchase.onsubmit = async (event) => {
-      event.preventDefault();
-      const button = purchase.querySelector("button[type=submit]");
-      button.disabled = true;
-      try {
-        const cost = purchase.elements.unit_cost.value.trim();
-        await api("POST", "/api/v1/branches/" + state.branchId + "/purchases", {
-          supply_id: purchase.elements.supply_id.value, quantity: purchase.elements.quantity.value.trim(),
-          date: purchase.elements.date.value, ...(cost ? { unit_cost: Number(cost) } : {}),
-        });
-        purchase.elements.quantity.value = "";
-        purchase.elements.unit_cost.value = "";
-        await Promise.all([loadStock(), loadDaily()]);
-        showOk("Compra guardada.");
-      } catch (error) {
-        showError(error);
-      } finally {
-        button.disabled = false;
-      }
-    };
-    create.elements.critical.onchange = () => {
-      minimumField.hidden = !create.elements.critical.checked;
-      create.elements.minimum.required = create.elements.critical.checked;
-      if (minimumField.hidden) create.elements.minimum.value = "";
-    };
-    create.onsubmit = async (event) => {
-      event.preventDefault();
-      const button = create.querySelector("button[type=submit]");
-      button.disabled = true;
-      try {
-        const critical = create.elements.critical.checked;
-        await api("POST", "/api/v1/companies/" + state.companyId + "/supplies", {
-          name: create.elements.name.value.trim(), unit: create.elements.unit.value.trim(),
-          kind: create.elements.kind.value, critical,
-          ...(critical ? { minimum: create.elements.minimum.value.trim() } : {}),
-        });
-        create.reset();
-        create.elements.critical.onchange();
-        await refresh();
-        showOk("Insumo creado.");
-      } catch (error) {
-        showError(error);
-      } finally {
-        button.disabled = false;
-      }
-    };
-    refresh();
+    if (!closings.length) history.append(make("p", "empty", "Todavía no hay cierres."));
+    for (const closing of closings) {
+      history.append(pastEntry(closing, (item) => "Quedan " + amount(item.counted) + " " + item.unit + " · " + usedText(item.previous, item.counted)));
+    }
+    if (notice) showOk(notice);
   }
 
   function periodScreen() {
